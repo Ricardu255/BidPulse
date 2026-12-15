@@ -2,20 +2,17 @@ package com.bidpulse.console.command;
 
 import com.bidpulse.api.BizException;
 import com.bidpulse.config.BidPulseProperties;
+import com.bidpulse.infra.kafka.DltConsumerFactory;
 import com.bidpulse.job.DltReplayJob;
 import lombok.RequiredArgsConstructor;
-import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.TopicPartition;
-import org.springframework.boot.autoconfigure.kafka.KafkaProperties;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * 控制台单条 DLT 重放：定位 partition + offset，同步投递回主主题。
@@ -27,7 +24,7 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class DltReplayAdminService {
 
-    private final KafkaProperties kafkaProperties;
+    private final DltConsumerFactory consumerFactory;
     private final BidPulseProperties props;
     private final DltReplayJob dltReplayJob;
 
@@ -36,11 +33,9 @@ public class DltReplayAdminService {
             throw BizException.badRequest("partition / offset 不能为负数");
         }
         String topic = props.getKafka().getDltTopic();
-        Map<String, Object> conf = new HashMap<>(kafkaProperties.buildConsumerProperties(null));
-        conf.put(ConsumerConfig.GROUP_ID_CONFIG, "console-dlt-replay-one");
-        conf.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
 
-        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(conf)) {
+        try (KafkaConsumer<String, String> consumer = consumerFactory.create(
+                "console-dlt-replay-one", null, null)) {
             TopicPartition tp = new TopicPartition(topic, partition);
             consumer.assign(List.of(tp));
             long beginning = consumer.beginningOffsets(List.of(tp)).getOrDefault(tp, 0L);

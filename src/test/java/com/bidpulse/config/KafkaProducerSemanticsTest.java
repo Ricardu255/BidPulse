@@ -25,6 +25,7 @@ class KafkaProducerSemanticsTest {
 
         Object acks = null;
         Object idempotence = null;
+        Object maxBlockMs = null;
         for (PropertySource<?> source : sources) {
             if (acks == null) {
                 acks = source.getProperty("spring.kafka.producer.acks");
@@ -32,11 +33,17 @@ class KafkaProducerSemanticsTest {
             if (idempotence == null) {
                 idempotence = source.getProperty("spring.kafka.producer.properties.enable.idempotence");
             }
+            if (maxBlockMs == null) {
+                maxBlockMs = source.getProperty("spring.kafka.producer.properties.max.block.ms");
+            }
         }
 
         assertEquals("all", acks,
                 "acks 必须是 all：幂等生产者要求 acks=all，也是 DLT/重放语义的前提");
         assertEquals(Boolean.TRUE, idempotence,
                 "enable.idempotence 必须为 true：防止 broker 侧重复写入");
+        assertEquals(3000L, Long.parseLong(String.valueOf(maxBlockMs)),
+                "max.block.ms 不能压到 100ms：Outbox 中继/DLT 重放首次向新 topic 发送时"
+                        + "需要给元数据拉取留出余量，否则会抛 KafkaException: Send failed");
     }
 }

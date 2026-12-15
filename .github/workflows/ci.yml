@@ -183,6 +183,27 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+      - name: Summarize test failures
+        # 失败时把 surefire 摘要打到 workflow annotation：公开 Checks API 可直接看到
+        # 具体失败的测试类/用例，不必登录下载日志；没有报告（例如编译失败）时静默跳过。
+        if: failure()
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          found=0
+          for f in target/surefire-reports/*.txt; do
+            if grep -qE "<<< (FAILURE|ERROR)!" "$f"; then
+              found=1
+              file="$(basename "$f" .txt)"
+              message="$(grep -E "Tests run:|<<< (FAILURE|ERROR)!|-- Time elapsed|^[a-zA-Z0-9_.$]+(Exception|Error)" "$f" \
+                | head -n 12 | tr '\n' ' ')"
+              echo "::error title=Surefire failure ${file}::${message}"
+            fi
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "没有发现 surefire 失败报告（可能是编译或 verify 阶段失败）。"
+          fi
+
       - name: Smoke test /actuator/health
         # 打包产物在真实中间件上启动，健康检查 UP 才算通过。
         run: |
@@ -216,10 +237,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Set up Node 20
+      - name: Set up Node 24
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           cache-dependency-path: console-ui/package-lock.json
 
@@ -271,8 +292,8 @@ jobs:
       BIDPULSE_KAFKA_BOOTSTRAP: 127.0.0.1:9092
       BIDPULSE_KAFKA_TOPIC: bidpulse_e2e_bid_event
       BIDPULSE_KAFKA_DLT_TOPIC: bidpulse_e2e_bid_event.DLT
-      # 仅用于 CI 的临时凭据，不是仓库里的真实密钥
-      BIDPULSE_AUTH_SECRET: ci-e2e-auth-secret-not-for-production
+      # 仅用于 CI 的临时凭据，不是仓库里的真实密钥；
+      # RSA 密钥对未设置时 AuthService 会生成一次性密钥（仅该次 CI 进程内有效）
       BIDPULSE_ADMIN_PASSWORD: ci-e2e-admin-password
       E2E_USERNAME: admin
       E2E_PASSWORD: ci-e2e-admin-password
@@ -375,10 +396,10 @@ jobs:
           tail -n 200 app.log
           exit 1
 
-      - name: Set up Node 20
+      - name: Set up Node 24
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           cache-dependency-path: console-ui/package-lock.json
 

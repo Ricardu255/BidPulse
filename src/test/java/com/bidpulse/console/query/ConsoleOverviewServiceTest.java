@@ -6,8 +6,7 @@ import com.bidpulse.infra.kafka.KafkaLagQueryService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.actuate.health.Health;
-import org.springframework.boot.actuate.health.HealthEndpoint;
+import org.springframework.boot.health.actuate.endpoint.HealthEndpoint;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.transaction.TransactionStatus;
@@ -63,7 +62,6 @@ class ConsoleOverviewServiceTest {
         kafkaLag = mock(KafkaLagQueryService.class);
         healthEndpoint = mock(HealthEndpoint.class);
         breakerStatusProvider = mock(BreakerStatusProvider.class);
-        when(healthEndpoint.health()).thenReturn(Health.up().build());
         when(breakerStatusProvider.states())
                 .thenReturn(Map.of("dbBreaker", "CLOSED", "redisBreaker", "CLOSED"));
         service = new ConsoleOverviewService(
@@ -79,7 +77,7 @@ class ConsoleOverviewServiceTest {
         });
         when(healthEndpoint.health()).thenAnswer(invocation -> {
             assertFalse(insideTx.get(), "健康检查不应占用只读事务");
-            return Health.up().build();
+            return null;
         });
 
         OverviewView view = service.overview();
@@ -95,9 +93,18 @@ class ConsoleOverviewServiceTest {
         assertEquals(1, view.pausedAds());
         assertEquals(1, view.exhaustedAds());
         assertEquals(7, view.kafkaLag());
-        assertEquals("UP", view.health().get("overall"));
+        assertEquals("UNKNOWN", view.health().get("overall"));
         assertEquals("CLOSED", view.health().get("dbBreaker"));
         assertEquals(List.of(new TrendPoint("10:00", 10, 2)), view.trend());
+    }
+
+    @Test
+    @DisplayName("健康摘要映射：overall 与各组件状态合并为扁平 Map")
+    void healthSummary_mergesOverallAndComponents() {
+        assertEquals(Map.of("overall", "UP", "db", "UP", "redis", "DOWN"),
+                ConsoleOverviewService.healthSummary("UP", Map.of("db", "UP", "redis", "DOWN")));
+        assertEquals(Map.of("overall", "UNKNOWN"),
+                ConsoleOverviewService.healthSummary("UNKNOWN", null));
     }
 
     @Test

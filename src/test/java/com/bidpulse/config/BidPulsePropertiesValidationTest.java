@@ -71,10 +71,10 @@ class BidPulsePropertiesValidationTest {
     }
 
     @Test
-    void rejectsTooShortTokenTtl() {
+    void rejectsTooShortAccessTokenTtl() {
         BidPulseProperties props = new BidPulseProperties();
-        props.getAuth().setTokenTtlSeconds(10);
-        assertViolation(props, "token-ttl-seconds");
+        props.getAuth().setAccessTokenTtlSeconds(10);
+        assertViolation(props, "access-token-ttl-seconds");
     }
 
     @Test

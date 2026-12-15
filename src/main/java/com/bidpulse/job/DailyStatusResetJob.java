@@ -1,5 +1,6 @@
 package com.bidpulse.job;
 
+import com.bidpulse.bid.AdCandidateCache;
 import com.bidpulse.infra.persistence.AdMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -23,9 +24,11 @@ import org.springframework.stereotype.Component;
 public class DailyStatusResetJob {
 
     private final AdMapper adMapper;
+    private final AdCandidateCache candidateCache;
 
-    public DailyStatusResetJob(AdMapper adMapper) {
+    public DailyStatusResetJob(AdMapper adMapper, AdCandidateCache candidateCache) {
         this.adMapper = adMapper;
+        this.candidateCache = candidateCache;
     }
 
     /** 每天 00:05 把「昨天及更早」标记为已耗尽的广告复位成在投 */
@@ -33,6 +36,10 @@ public class DailyStatusResetJob {
     public void resetExhaustedAds() {
         try {
             int rows = adMapper.resetExhaustedBeforeToday();
+            // 复位后全量失效候选缓存：恢复投放的广告立刻可被检索（每天一次，成本可忽略）
+            if (rows > 0) {
+                candidateCache.invalidateAll();
+            }
             log.info("日预算复位完成：status 3 -> 1 共 {} 条", rows);
         } catch (Exception e) {
             log.warn("日预算复位失败（下次调度重试）: {}", e.getMessage());

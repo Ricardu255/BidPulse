@@ -7,9 +7,9 @@ import com.bidpulse.console.dto.RecentBidView;
 import com.bidpulse.console.dto.TrendPoint;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.boot.actuate.health.CompositeHealth;
-import org.springframework.boot.actuate.health.HealthComponent;
-import org.springframework.boot.actuate.health.HealthEndpoint;
+import org.springframework.boot.health.actuate.endpoint.CompositeHealthDescriptor;
+import org.springframework.boot.health.actuate.endpoint.HealthDescriptor;
+import org.springframework.boot.health.actuate.endpoint.HealthEndpoint;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -187,22 +187,30 @@ public class ConsoleOverviewService {
     }
 
     private Map<String, String> health() {
-        Map<String, String> out = new LinkedHashMap<>();
         try {
-            HealthComponent component = healthEndpoint.health();
+            HealthDescriptor component = healthEndpoint.health();
             if (component == null) {
                 // Actuator 在端点未就绪时可能返回 null；概览降级为 UNKNOWN 而不是抛 NPE。
-                out.put("overall", "UNKNOWN");
-            } else {
-                out.put("overall", component.getStatus().getCode());
-                if (component instanceof CompositeHealth composite && composite.getComponents() != null) {
-                    composite.getComponents().forEach((name, detail) ->
-                            out.put(name, detail.getStatus().getCode()));
-                }
+                return healthSummary("UNKNOWN", Map.of());
             }
+            Map<String, String> details = new LinkedHashMap<>();
+            if (component instanceof CompositeHealthDescriptor composite && composite.getComponents() != null) {
+                composite.getComponents().forEach((name, detail) ->
+                        details.put(name, detail.getStatus().getCode()));
+            }
+            return healthSummary(component.getStatus().getCode(), details);
         } catch (Exception e) {
             log.warn("概览查询健康状态失败: {}", e.getMessage());
-            out.put("overall", "UNKNOWN");
+            return healthSummary("UNKNOWN", Map.of());
+        }
+    }
+
+    /** 把健康状态映射为概览展示用的扁平 Map（overall + 组件名）；纯函数，便于单测。 */
+    static Map<String, String> healthSummary(String overall, Map<String, String> components) {
+        Map<String, String> out = new LinkedHashMap<>();
+        out.put("overall", overall);
+        if (components != null) {
+            out.putAll(components);
         }
         return out;
     }

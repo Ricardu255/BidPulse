@@ -5,7 +5,6 @@ import com.bidpulse.entity.Ad;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.math.BigDecimal;
-import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -23,11 +22,12 @@ import static com.bidpulse.infra.redis.BudgetKeys.freqKey;
 import static com.bidpulse.infra.redis.BudgetKeys.spentKey;
 
 /**
- * 预算/频次的只读查询与惰性初始化。
+ * 预算/频次的只读查询。
  *
  * <p>拆出来的目的：控制台快照和二价定价读取都不应该在 {@link BudgetService} 里和
- * “扣减 / 播种 / 对账修复”混在一起；这里的每个 public 方法除了 {@link #getBalance} 的
- * 惰性播种外都不写状态。
+ * “扣减 / 播种 / 对账修复”混在一起；这里的每个 public 方法都<b>不写 Redis 状态</b>——
+ * 预算 key 的创建统一收口在扣减路径（Lua 惰性播种 / {@code NEEDS_SEED} 按账单重建），
+ * 避免读路径写出「只有 budget 没有 spent」的半成品状态绕过 DB 账单恢复。
  */
 final class BudgetReader {
 
@@ -66,16 +66,27 @@ final class BudgetReader {
                 ttl == null ? Long.valueOf(-1L) : ttl);
     }
 
-    /** 查询当前余额，不存在则按广告日预算初始化（惰性播种）。 */
+    /**
+     * 查询当前余额；<b>只读，不写入任何 key</b>。
+     *
+     * <p>budget key 缺失但 spent 存在时按「日预算 − spent」反推；两者都缺失时按日预算返回。
+     * 真正的初始化/重建由扣减路径负责，保证不会凭一个孤立的 budget key 放款。
+     */
     public BigDecimal getBalance(Long adId, BigDecimal dailyBudget) {
-        LocalDate date = LocalDate.now();
-        String d = date.format(DATE_FMT);
+        String d = LocalDate.now().format(DATE_FMT);
         String v = redis.opsForValue().get(budgetKey(adId, d));
-        if (v == null) {
-            initIfAbsent(adId, dailyBudget, d);
-            v = redis.opsForValue().get(budgetKey(adId, d));
+        if (v != null) {
+            return parse(v);
         }
-        return parse(v == null ? String.valueOf(toCents(dailyBudget)) : v);
+        String spentRaw = redis.opsForValue().get(spentKey(adId, d));
+        if (spentRaw != null && dailyBudget != null) {
+            Long spent = parseCentsOrNull(spentRaw);
+            if (spent != null) {
+                long remain = Math.max(0L, toCents(dailyBudget) - Math.max(0L, spent));
+                return parse(String.valueOf(remain));
+            }
+        }
+        return dailyBudget == null ? BigDecimal.ZERO : dailyBudget;
     }
 
     /**
@@ -125,9 +136,4 @@ final class BudgetReader {
         return out;
     }
 
-    private void initIfAbsent(Long adId, BigDecimal dailyBudget, String date) {
-        redis.opsForValue().setIfAbsent(budgetKey(adId, date),
-                String.valueOf(toCents(dailyBudget)),
-                Duration.ofSeconds(Math.max(1, props.getBudget().getKeyTtlSeconds())));
-    }
 }

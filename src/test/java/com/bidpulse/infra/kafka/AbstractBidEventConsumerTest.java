@@ -1,6 +1,6 @@
 package com.bidpulse.infra.kafka;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.bidpulse.event.BidEvent;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.DisplayName;
@@ -187,7 +187,14 @@ class AbstractBidEventConsumerTest {
         }
 
         private TestConsumer(JdbcTemplate jdbc) {
-            super(jdbc, new ObjectMapper(), "test-group");
+            super(jdbc, mapper(), "test-group");
+        }
+
+        private static ObjectMapper mapper() {
+            // 与生产 application.yml 口径一致：缺省基本类型按 0/false 处理
+            return tools.jackson.databind.json.JsonMapper.builder()
+                    .disable(tools.jackson.databind.DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+                    .build();
         }
 
         @Override

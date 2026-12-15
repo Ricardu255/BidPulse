@@ -2,7 +2,7 @@ package com.bidpulse.job;
 
 import com.bidpulse.config.BidPulseProperties;
 import com.bidpulse.event.BidEvent;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.ProducerRecord;
@@ -13,7 +13,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.boot.autoconfigure.kafka.KafkaProperties;
+import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
 
@@ -54,8 +54,8 @@ class DltReplayJobTest {
         props.getKafka().setDltTopic(DLT);
         props.getKafka().setDltReplayMaxAttempts(3);
         props.getKafka().setDltReplaySendTimeoutMs(1000);
-        job = new DltReplayJob(new KafkaProperties(), kafkaTemplate, objectMapper,
-                props, new SimpleMeterRegistry());
+        job = new DltReplayJob(new com.bidpulse.infra.kafka.DltConsumerFactory(new KafkaProperties()),
+                kafkaTemplate, objectMapper, props, new SimpleMeterRegistry());
     }
 
     @Test

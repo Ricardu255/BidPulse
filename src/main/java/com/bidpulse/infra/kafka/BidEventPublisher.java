@@ -1,67 +1,80 @@
 package com.bidpulse.infra.kafka;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Component;
-import com.bidpulse.event.BidEvent;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
- * 竞价事件发布者（M6 旁路）。
+ * 竞价事件 Kafka 发送器（供 Outbox 中继任务调用）。
  *
- * <p><b>设计铁律：旁路不可影响主链路。</b> 发送是 fire-and-forget：
- * <ul>
- *   <li>仅把消息交给 Kafka 生产者缓冲即返回，不等 broker 确认，不增加 {@code /bid} 延迟；</li>
- *   <li>整个发送包在 try-catch 中，Kafka 挂了 / 序列化失败 / 超时都只记日志，<b>绝不抛异常、绝不阻塞返回</b>；</li>
- *   <li>分区键 = adId（兜底用 "fallback"），保证同一广告的事件落同一分区、严格有序。</li>
- *   <li>失败只计数 + 记日志（不走异常），失败量由 {@link #PUBLISH_FAILURES_METRIC} 上报 Prometheus。</li>
- * </ul>
+ * <p><b>定位变化</b>：主链路现在把事件写进 {@code bid_event_outbox} 表
+ * （见 {@code BidEventOutboxBuffer}），不再在请求路径上触碰 Kafka；
+ * 本类只被中继任务 {@code BidEventOutboxRelayJob} 调用，负责「同步发送并确认」。
+ *
+ * <p><b>为什么返回确认结果</b>：中继的删除动作依赖发送结果——只有 broker 确认后才允许
+ * 删除 outbox 行。中继用 {@link #sendAsync} 并发派发整批，再按 id 顺序等待各自确认；
+ * 确认超时/失败返回 false，行保留到下一轮重试。
+ *
+ * <p>崩溃窗口语义：发送成功后、删除前进程崩溃 → 该事件重投一次，
+ * 由消费端 {@code processed_event} 的 {@code (event_id, grp)} 幂等拦截，绝不重复记账。
+ * 分区键 = partKey（adId 或 "fallback"），保证同一广告的事件落同一分区、严格有序。
  */
 @Slf4j
 @Component
 public class BidEventPublisher {
 
-    /** 发送失败计数：旁路不阻塞主链路，但失败量必须可被监控发现。 */
+    /** 发送失败计数：行会保留重试，但失败量必须可被监控发现。 */
     static final String PUBLISH_FAILURES_METRIC = "bidpulse.kafka.publish.failures";
 
     private final KafkaTemplate<String, String> kafkaTemplate;
-    private final ObjectMapper objectMapper;
     private final MeterRegistry meterRegistry;
     private final String topic;
 
     public BidEventPublisher(KafkaTemplate<String, String> kafkaTemplate,
-                            ObjectMapper objectMapper,
-                            MeterRegistry meterRegistry,
-                            @Value("${bidpulse.kafka.topic:bid_event}") String topic) {
+                             MeterRegistry meterRegistry,
+                             @Value("${bidpulse.kafka.topic:bid_event}") String topic) {
         this.kafkaTemplate = kafkaTemplate;
-        this.objectMapper = objectMapper;
         this.meterRegistry = meterRegistry;
         this.topic = topic;
     }
 
-    public void publish(BidEvent event) {
+    /**
+     * 异步发送一条事件：立即返回，不阻塞调用方；超时/失败由返回的 future 以
+     * {@code false} 结束（并计入失败指标）。
+     *
+     * <p>中继任务用它在同一批内并发派发所有 send，再按顺序等待各自确认——
+     * 吞吐不再受「单条 RTT × 批次大小」限制；数据库删除仍只针对确认成功的行。
+     */
+    public CompletableFuture<Boolean> sendAsync(String partKey, String payload, long timeoutMs) {
         try {
-            String key = event.getAdId() != null ? String.valueOf(event.getAdId()) : "fallback";
-            String value = objectMapper.writeValueAsString(event);
-            // CompletableFuture：发送失败仅记日志，绝不抛异常、不影响主链路
-            kafkaTemplate.send(topic, key, value).whenComplete((result, ex) -> {
-                if (ex != null) {
-                    countPublishFailure();
-                    log.warn("发送竞价事件失败（旁路忽略，不影响竞价返回）eventId={}: {}",
-                            event.getEventId(), ex.getMessage());
-                }
-            });
+            return kafkaTemplate.send(topic, partKey, payload)
+                    .handle((result, ex) -> {
+                        if (ex != null) {
+                            recordPublishFailure(partKey, ex);
+                            return false;
+                        }
+                        return true;
+                    })
+                    .orTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                    .exceptionally(ex -> {
+                        recordPublishFailure(partKey, ex);
+                        return false;
+                    });
         } catch (Exception e) {
-            // 序列化等异常同样被忽略，保证主链路不受旁路故障牵连
-            countPublishFailure();
-            log.warn("构造竞价事件异常（旁路忽略）eventId={}: {}", event.getEventId(), e.getMessage());
+            recordPublishFailure(partKey, e);
+            return CompletableFuture.completedFuture(false);
         }
     }
 
-    /** 旁路失败不抛异常，只计数；计数器 > 0 说明 Kafka 链路需要排查。 */
-    private void countPublishFailure() {
+    /** 失败只计数 + 记日志；计数器 > 0 说明 Kafka 链路需要排查。 */
+    private void recordPublishFailure(String partKey, Throwable e) {
         meterRegistry.counter(PUBLISH_FAILURES_METRIC).increment();
+        log.warn("Outbox 中继发送失败（行保留，下一轮重试）partKey={}: {} - {}",
+                partKey, e.getClass().getSimpleName(), e.getMessage());
     }
 }

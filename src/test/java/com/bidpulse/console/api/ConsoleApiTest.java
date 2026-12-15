@@ -32,9 +32,9 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import com.bidpulse.audit.AuditService;
 import com.bidpulse.auth.AuthService;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
-import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -74,55 +74,55 @@ class ConsoleApiTest {
     @Autowired
     private MockMvc mockMvc;
 
-    @MockBean
+    @MockitoBean
     private AuthService authService;
-    @MockBean
+    @MockitoBean
     private AuditService auditService;
 
-    @MockBean
+    @MockitoBean
     private BidService bidService;
 
-    @MockBean
+    @MockitoBean
     private ConsoleQueryService queryService;
 
-    @MockBean
+    @MockitoBean
     private ConsoleOverviewService overviewService;
 
-    @MockBean
+    @MockitoBean
     private ConsoleBidTraceService bidTraceService;
 
-    @MockBean
+    @MockitoBean
     private IdempotencyService idempotencyService;
 
-    @MockBean
+    @MockitoBean
     private AdAdminService adAdminService;
 
-    @MockBean
+    @MockitoBean
     private AdMapper adMapper;
 
-    @MockBean
+    @MockitoBean
     private BidPulseProperties props;
 
-    @MockBean
+    @MockitoBean
     private DltQueryService dltQueryService;
 
-    @MockBean
+    @MockitoBean
     private DltReplayAdminService dltReplayAdminService;
 
-    @MockBean
+    @MockitoBean
     private DltReplayJob dltReplayJob;
 
-    @MockBean
+    @MockitoBean
     private BudgetReconJob budgetReconJob;
 
-    @MockBean
+    @MockitoBean
     private ReconReportStore reconReportStore;
 
     /**
      * controller 只依赖查询服务；JdbcTemplate 与 SQL 细节由
      * {@code ConsoleDataQueryServiceTest} 覆盖，MVC 切片不需要连只读池。
      */
-    @MockBean
+    @MockitoBean
     private ConsoleDataQueryService dataQueryService;
 
     @BeforeEach

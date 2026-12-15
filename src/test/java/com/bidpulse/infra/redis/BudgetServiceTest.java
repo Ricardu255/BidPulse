@@ -130,9 +130,9 @@ class BudgetServiceTest {
     }
 
     /**
-     * M11：检索阶段预热只 {@code SET NX} 了 budget key，spent 由首次扣减创建。
-     * 这条用例锁住「spent 必须带 TTL」——否则预热过的广告每按一次扣减就留下一个永久 key，
-     * Redis 只增不减（本仓库 noeviction），最终写命令被拒、预算扣减全线失败。
+     * 历史遗留「只有 budget key、没有 spent key」状态（旧版预热写出）不能直接扣减：
+     * 必须以 spent 缺失视为状态不完整，按 DB 账单重建后执行；同时锁住「spent 必须带 TTL」——
+     * 否则扣减会留下永久 key，Redis 只增不减（本仓库 noeviction），最终写命令被拒、预算扣减全线失败。
      */
     @Test
     void deduct_createsSpentKeyWithTtl_whenOnlyBudgetWasWarmed() {
@@ -324,6 +324,64 @@ class BudgetServiceTest {
         assertEquals(0, new BigDecimal("69.90").compareTo(
                         budgetService.getBalance(900010L, new BigDecimal("100.00"))),
                 "剩余应为 70 - 0.10 = 69.90 元");
+    }
+
+    /**
+     * <b>P0 预算预热</b>：Redis 双 key 丢失后应用重启，检索阶段预热必须按 billing_event
+     * 当日汇总重建 spent/budget，绝不能再用 SET NX 写入整笔日预算绕过 NEEDS_SEED。
+     */
+    @Test
+    void warmBudgets_recoversFromBillingEvent_whenBothKeysMissing() {
+        String d = LocalDate.now().format(FMT);
+        String budgetKey = "budget:900010:" + d;
+        String spentKey = "spent:900010:" + d;
+
+        jdbcTemplate.update(
+                "INSERT INTO billing_event(event_id, ad_id, advertiser_id, pay_price, ts) "
+                        + "VALUES (?,?,?,?,?)",
+                "warm-both-missing-900010", 900010L, 900010, new BigDecimal("30.00"),
+                System.currentTimeMillis());
+
+        Ad ad = new Ad();
+        ad.setId(900010L);
+        ad.setDailyBudget(new BigDecimal("100.00"));
+        budgetService.warmBudgets(List.of(ad));
+
+        assertEquals("3000", redis.opsForValue().get(spentKey),
+                "预热必须从账单恢复已消耗，而不是把 spent 留空/归零");
+        assertEquals("7000", redis.opsForValue().get(budgetKey),
+                "预热后余额应为 100 - 30 = 70 元");
+
+        assertTrue(budgetService.deduct(900010L, new BigDecimal("100.00"), new BigDecimal("0.10")));
+        assertEquals("3010", redis.opsForValue().get(spentKey), "恢复后继续累加：3000 + 10 分");
+    }
+
+    /**
+     * 历史遗留的 budget-only 状态在预热时也必须被账单修正：budget 存在但 spent 缺失时，
+     * 不能信任预算值，SEED 脚本按 DB 账单覆盖两者。
+     */
+    @Test
+    void warmBudgets_repairsBudgetOnlyStateFromBillingEvent() {
+        String d = LocalDate.now().format(FMT);
+        String budgetKey = "budget:900011:" + d;
+        String spentKey = "spent:900011:" + d;
+
+        jdbcTemplate.update(
+                "INSERT INTO billing_event(event_id, ad_id, advertiser_id, pay_price, ts) "
+                        + "VALUES (?,?,?,?,?)",
+                "warm-budget-only-900011", 900011L, 900011, new BigDecimal("30.00"),
+                System.currentTimeMillis());
+        // 模拟旧版预热遗留的「整笔日预算」budget key，spent 不存在
+        redis.opsForValue().set(budgetKey, "10000", Duration.ofSeconds(60));
+
+        Ad ad = new Ad();
+        ad.setId(900011L);
+        ad.setDailyBudget(new BigDecimal("100.00"));
+        budgetService.warmBudgets(List.of(ad));
+
+        assertEquals("3000", redis.opsForValue().get(spentKey));
+        assertEquals("7000", redis.opsForValue().get(budgetKey),
+                "budget-only 残留状态应按账单修正为 70 元，不能保留 100 元");
     }
 
     /**

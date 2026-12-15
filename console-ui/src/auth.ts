@@ -9,6 +9,8 @@ export interface AuthUser {
 
 interface StoredAuth {
   token: string
+  /** 双令牌：refresh 存 sessionStorage，401 时用它换新令牌对 */
+  refreshToken?: string
   user: AuthUser
 }
 
@@ -38,8 +40,9 @@ function isRole(value: unknown): value is Role {
 
 const stored = load()
 
-export const auth = reactive<{ token: string | null; user: AuthUser | null }>({
+export const auth = reactive<{ token: string | null; refreshToken: string | null; user: AuthUser | null }>({
   token: stored?.token ?? null,
+  refreshToken: stored?.refreshToken ?? null,
   user: stored?.user ?? (IS_MOCK ? { username: 'mock-admin', role: 'ADMIN' } : null),
 })
 
@@ -47,16 +50,22 @@ export function getToken(): string | null {
   return auth.token
 }
 
-export function setAuth(token: string, user: AuthUser): void {
+export function getRefreshToken(): string | null {
+  return auth.refreshToken
+}
+
+export function setAuth(token: string, user: AuthUser, refreshToken = ''): void {
   auth.token = token
+  auth.refreshToken = refreshToken
   auth.user = user
   if (!IS_MOCK) {
-    storage()?.setItem(AUTH_KEY, JSON.stringify({ token, user }))
+    storage()?.setItem(AUTH_KEY, JSON.stringify({ token, refreshToken, user }))
   }
 }
 
 export function clearAuth(): void {
   auth.token = null
+  auth.refreshToken = null
   auth.user = IS_MOCK ? { username: 'mock-admin', role: 'ADMIN' } : null
   storage()?.removeItem(AUTH_KEY)
 }

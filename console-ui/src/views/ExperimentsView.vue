@@ -137,11 +137,6 @@ onMounted(load)
       <el-divider />
       <div class="metric-grid three">
         <div class="metric">
-          <span>明细同步写</span>
-          <strong>{{ experiments.detailSyncInsert ? '开启' : '关闭' }}</strong>
-          <small>只读 · bidpulse.detail.sync-insert</small>
-        </div>
-        <div class="metric">
           <span>控制台写操作</span>
           <strong>{{ experiments.consoleAllowWrite ? '允许' : '禁用' }}</strong>
           <small>只读 · bidpulse.console.allow-write</small>

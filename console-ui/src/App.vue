@@ -3,7 +3,8 @@ import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import HelpDrawer from '@/components/HelpDrawer.vue'
 import NavMenu from '@/components/NavMenu.vue'
-import { auth, clearAuth, roleLabel } from '@/auth'
+import { auth, clearAuth, getRefreshToken, roleLabel } from '@/auth'
+import { logout as apiLogout } from '@/api/auth'
 
 const route = useRoute()
 const router = useRouter()
@@ -14,7 +15,8 @@ const mobileNav = ref(false)
 const isPublic = computed(() => route.meta.public === true)
 const readOnly = computed(() => auth.user?.role === 'VIEWER')
 
-function logout(): void {
+async function logout(): Promise<void> {
+  await apiLogout(getRefreshToken())
   clearAuth()
   router.replace('/login')
 }
