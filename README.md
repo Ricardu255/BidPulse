@@ -371,11 +371,11 @@ VIEWER 只读；OPERATOR 可执行控制台写操作；ADMIN 额外可写 `/admi
 
 ### 5. 计费事件 Outbox：先落库后投递 + 幂等 + 死信
 
-- 生产链路：`/bid` 只做 µs 级 `offer()`（队列满同步兜底 INSERT，丢账不可接受而慢一拍可以）→ 缓冲攒批写 `bid_event_outbox`（`uk_event_id` 幂等）→ 中继任务每 500ms 按 id 升序取一批、同步发送（确认超时 `bidpulse.outbox.send-timeout-ms`）→ broker 确认后一条 DELETE 清掉已发送行；崩溃窗口内的重投由消费端 `processed_event` 幂等吸收；
+- 生产链路：`/bid` 只做 µs 级 `offer()`（队列满同步兜底 INSERT，丢账不可接受而慢一拍可以）→ 缓冲攒批写 `bid_event_outbox`（`uk_event_id` 幂等）→ 中继任务每 500ms 按 id 升序取一批、并发异步派发并等待各自确认（确认超时 `bidpulse.outbox.send-timeout-ms`）→ 只对 broker 确认成功的行执行 DELETE；崩溃窗口内的重投由消费端 `processed_event` 幂等吸收；
 - 堆积可观测：gauge `bidpulse.outbox.backlog` 持续增长说明 Kafka 链路故障；
-- Kafka 生产者：`acks=all` + 幂等 + `max.block.ms=100`；
+- Kafka 生产者：`acks=all` + 幂等 + `max.block.ms=3000`；
 
-- 生产者：`acks=all` + 幂等 + `max.block.ms=100`（broker 不可达时最多阻塞 100ms，绝不拖住 `/bid`）；
+- 生产者：`acks=all` + 幂等 + `max.block.ms=3000`（`/bid` 已走 Outbox 不直接发 Kafka；3s 为后台中继与 DLT 重放的冷启动元数据拉取留出余量）；
 - 消费模板：`解析 → 计算规范化载荷指纹 → INSERT IGNORE processed_event(event_id, grp, payload_hash) → 业务写 → 事务提交后 ack`；
 - **重复 vs 冲突**：指纹相同 = 正常重复投递，跳过并 ack；指纹不同 = 同一 `eventId` 对应了不同业务载荷，抛 `BidEventPayloadConflictException` 转 DLT。`billing_event` 自己也保存 `payload_hash`，即使 `processed_event` 过保留期被清理，迟到的重放也只能命中同一行，不能改写金额；
 - 指纹编码固定字段顺序、字符串带长度前缀、`BigDecimal` 先 `stripTrailingZeros`，因此 `0.0200` 与 `0.02` 不会被误判为冲突；改变字段集合必须升级编码版本；
