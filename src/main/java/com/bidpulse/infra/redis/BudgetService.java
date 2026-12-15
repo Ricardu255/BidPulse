@@ -25,8 +25,6 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -123,7 +121,7 @@ public class BudgetService {
         this.jdbc = jdbc;
         this.props = props;
         this.reader = new BudgetReader(redis, props);
-        this.warmup = new BudgetWarmup(redis, this::spentCentsByAd, this::seedCents);
+        this.warmup = new BudgetWarmup(redis, this::seedCents);
     }
 
     /** 读取某广告当天的预算状态；只读，不触发播种。 */
@@ -325,45 +323,23 @@ public class BudgetService {
      * 只有数据源 {@code socketTimeout=3000} 兜底——那是 3 秒，远超竞价总预算。
      */
     private long spentCentsFromDb(Long adId, LocalDate date) {
-        return spentCentsByAd(List.of(adId), date).getOrDefault(adId, 0L);
-    }
-
-    /**
-     * 批量汇总一批广告在指定日期的 billing_event 已消耗（分），供预算预热使用。
-     *
-     * <p>与 {@link #spentCentsFromDb} 共用同一条查询路径与 1 秒语句超时：
-     * 预热时缺失 spent 的候选一次性查库，避免逐个候选串行往返。
-     */
-    Map<Long, Long> spentCentsByAd(List<Long> adIds, LocalDate date) {
-        if (adIds == null || adIds.isEmpty()) {
-            return Map.of();
-        }
         ZoneId zone = ZoneId.systemDefault();
         long start = date.atStartOfDay(zone).toInstant().toEpochMilli();
         long end = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
-        String placeholders = String.join(",", Collections.nCopies(adIds.size(), "?"));
-        String sql = "SELECT ad_id, COALESCE(SUM(pay_price), 0) FROM billing_event "
-                + "WHERE ad_id IN (" + placeholders + ") AND ts >= ? AND ts < ? GROUP BY ad_id";
-        Map<Long, Long> sums = jdbc.execute((ConnectionCallback<Map<Long, Long>>) con -> {
-            Map<Long, Long> out = new HashMap<>(adIds.size() * 2);
+        String sql = "SELECT COALESCE(SUM(pay_price), 0) FROM billing_event "
+                + "WHERE ad_id = ? AND ts >= ? AND ts < ?";
+        BigDecimal sum = jdbc.execute((ConnectionCallback<BigDecimal>) con -> {
             try (PreparedStatement ps = con.prepareStatement(sql)) {
                 ps.setQueryTimeout(1);
-                int idx = 1;
-                for (Long id : adIds) {
-                    ps.setLong(idx++, id);
-                }
-                ps.setLong(idx++, start);
-                ps.setLong(idx, end);
+                ps.setLong(1, adId);
+                ps.setLong(2, start);
+                ps.setLong(3, end);
                 try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        BigDecimal sum = rs.getBigDecimal(2);
-                        out.put(rs.getLong(1), toCents(sum == null ? BigDecimal.ZERO : sum));
-                    }
+                    return rs.next() ? rs.getBigDecimal(1) : BigDecimal.ZERO;
                 }
             }
-            return out;
         });
-        return sums == null ? Map.of() : sums;
+        return toCents(sum == null ? BigDecimal.ZERO : sum);
     }
 
     /**
