@@ -161,7 +161,7 @@ class SecurityConfigTest {
 
         @Bean
         AuthService authService(BidPulseProperties props, ObjectMapper mapper, RefreshTokenStore store) {
-            return new AuthService(props, mapper, store);
+            return new AuthService(props, new Rs256TokenCodec(props, mapper), store);
         }
 
         @Bean

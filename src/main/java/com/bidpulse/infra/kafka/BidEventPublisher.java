@@ -16,9 +16,9 @@ import java.util.concurrent.TimeUnit;
  * （见 {@code BidEventOutboxBuffer}），不再在请求路径上触碰 Kafka；
  * 本类只被中继任务 {@code BidEventOutboxRelayJob} 调用，负责「同步发送并确认」。
  *
- * <p><b>为什么是同步确认</b>：中继的删除动作依赖发送结果——只有 broker 确认后才允许
- * 删除 outbox 行。异步 fire-and-forget 会让「已删除但没送达」成为新的丢账窗口，
- * 这正是 Outbox 模式要消灭的。确认超时/失败只返回 false，行保留到下一轮重试。
+ * <p><b>为什么返回确认结果</b>：中继的删除动作依赖发送结果——只有 broker 确认后才允许
+ * 删除 outbox 行。中继用 {@link #sendAsync} 并发派发整批，再按 id 顺序等待各自确认；
+ * 确认超时/失败返回 false，行保留到下一轮重试。
  *
  * <p>崩溃窗口语义：发送成功后、删除前进程崩溃 → 该事件重投一次，
  * 由消费端 {@code processed_event} 的 {@code (event_id, grp)} 幂等拦截，绝不重复记账。
@@ -41,23 +41,6 @@ public class BidEventPublisher {
         this.kafkaTemplate = kafkaTemplate;
         this.meterRegistry = meterRegistry;
         this.topic = topic;
-    }
-
-    /**
-     * 同步发送一条事件并在超时内等待 broker 确认。
-     *
-     * @return true = broker 已确认，中继可以安全删除对应 outbox 行；
-     *         false = 超时/异常/中断，行保留到下一轮重试
-     */
-    public boolean sendSync(String partKey, String payload, long timeoutMs) {
-        try {
-            kafkaTemplate.send(topic, partKey, payload)
-                    .get(timeoutMs, TimeUnit.MILLISECONDS);
-            return true;
-        } catch (Exception e) {
-            recordPublishFailure(partKey, e);
-            return false;
-        }
     }
 
     /**

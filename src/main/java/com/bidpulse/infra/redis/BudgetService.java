@@ -123,7 +123,7 @@ public class BudgetService {
         this.jdbc = jdbc;
         this.props = props;
         this.reader = new BudgetReader(redis, props);
-        this.warmup = new BudgetWarmup(redis, props, this::spentCentsByAd);
+        this.warmup = new BudgetWarmup(redis, this::spentCentsByAd, this::seedCents);
     }
 
     /** 读取某广告当天的预算状态；只读，不触发播种。 */
@@ -282,10 +282,7 @@ public class BudgetService {
 
     BigDecimal seedFromDb(Long adId, BigDecimal dailyBudget, LocalDate date) {
         long dbSpent = spentCentsFromDb(adId, date);
-        Long remainCents = redis.execute(SEED_SCRIPT, keys(adId, date),
-                String.valueOf(toCents(dailyBudget)),
-                String.valueOf(dbSpent),
-                String.valueOf(keyTtlSeconds()));
+        Long remainCents = seedCents(adId, dailyBudget, dbSpent, date);
         if (remainCents == null) {
             log.warn("预算冷启动播种无返回 adId={} date={}", adId, date);
             return null;
@@ -293,6 +290,17 @@ public class BudgetService {
         log.info("预算冷启动播种 adId={} date={}：DB 已消耗 {} 分，播种后剩余 {} 分",
                 adId, date, dbSpent, remainCents);
         return parse(String.valueOf(remainCents));
+    }
+
+    /**
+     * 预算播种/恢复的统一入口：按「日预算 − 已确认消耗」执行 SEED_SCRIPT。
+     * 扣减冷启动与检索阶段预热共用这段 Redis 协议，避免两处各自拼 key/TTL/金额换算。
+     */
+    Long seedCents(Long adId, BigDecimal dailyBudget, long spentCents, LocalDate date) {
+        return redis.execute(SEED_SCRIPT, keys(adId, date),
+                String.valueOf(toCents(dailyBudget)),
+                String.valueOf(Math.max(0L, spentCents)),
+                String.valueOf(keyTtlSeconds()));
     }
 
     /**

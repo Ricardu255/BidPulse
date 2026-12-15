@@ -54,8 +54,8 @@ class DltReplayJobTest {
         props.getKafka().setDltTopic(DLT);
         props.getKafka().setDltReplayMaxAttempts(3);
         props.getKafka().setDltReplaySendTimeoutMs(1000);
-        job = new DltReplayJob(new KafkaProperties(), kafkaTemplate, objectMapper,
-                props, new SimpleMeterRegistry());
+        job = new DltReplayJob(new com.bidpulse.infra.kafka.DltConsumerFactory(new KafkaProperties()),
+                kafkaTemplate, objectMapper, props, new SimpleMeterRegistry());
     }
 
     @Test

@@ -2,10 +2,10 @@ package com.bidpulse.job;
 
 import com.bidpulse.config.BidPulseProperties;
 import com.bidpulse.event.BidEvent;
+import com.bidpulse.infra.kafka.DltConsumerFactory;
 import tools.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -14,8 +14,6 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.internals.RecordHeader;
-import org.springframework.boot.kafka.autoconfigure.KafkaConfigBuilder;
-import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -82,18 +80,18 @@ public class DltReplayJob {
     public record ReplayStats(int replayed, int skippedInvalid, int skippedExhausted) {
     }
 
-    private final KafkaProperties kafkaProperties;
+    private final DltConsumerFactory consumerFactory;
     private final KafkaTemplate<String, String> kafkaTemplate;
     private final ObjectMapper objectMapper;
     private final BidPulseProperties props;
     private final MeterRegistry meterRegistry;
 
-    public DltReplayJob(KafkaProperties kafkaProperties,
+    public DltReplayJob(DltConsumerFactory consumerFactory,
                         KafkaTemplate<String, String> kafkaTemplate,
                         ObjectMapper objectMapper,
                         BidPulseProperties props,
                         MeterRegistry meterRegistry) {
-        this.kafkaProperties = kafkaProperties;
+        this.consumerFactory = consumerFactory;
         this.kafkaTemplate = kafkaTemplate;
         this.objectMapper = objectMapper;
         this.props = props;
@@ -138,14 +136,6 @@ public class DltReplayJob {
         maxRecords = Math.max(1, maxRecords);
         long maxDurationMs = Math.max(1, cfg.getDltReplayMaxDurationMs());
 
-        // 本项目未配置 SSL bundle，传 null 走无 SSL 分支
-        Map<String, Object> conf = new HashMap<>(KafkaConfigBuilder.of(kafkaProperties).consumer().build());
-        // 独立消费组 + 手动提交：与业务消费组的位点互不影响，且失败时不推进
-        conf.put(ConsumerConfig.GROUP_ID_CONFIG, REPLAY_GROUP);
-        conf.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
-        conf.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
-        conf.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, POLL_MAX_RECORDS);
-
         int replayed = 0;
         int skippedInvalid = 0;
         int skippedExhausted = 0;
@@ -153,7 +143,9 @@ public class DltReplayJob {
         long deadline = System.currentTimeMillis() + maxDurationMs;
         boolean abort = false;
 
-        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(conf)) {
+        // 独立消费组 + 手动提交：与业务消费组的位点互不影响，且失败时不推进
+        try (KafkaConsumer<String, String> consumer = consumerFactory.create(
+                REPLAY_GROUP, "earliest", POLL_MAX_RECORDS)) {
             consumer.subscribe(List.of(cfg.getDltTopic()));
             while (!abort && processed < maxRecords && System.currentTimeMillis() < deadline) {
                 ConsumerRecords<String, String> records = consumer.poll(POLL_TIMEOUT);
