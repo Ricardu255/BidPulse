@@ -417,7 +417,8 @@ public class BidPulseProperties {
      * 控制台与管理端认证配置。
      *
      * <p>密码只从环境变量注入，不写入仓库；未配置时启动会生成一次性随机密码并在日志中提示，
-     * 仅用于本地演示。生产必须显式设置 {@code BIDPULSE_AUTH_SECRET} 与各账号密码。
+     * 仅用于本地演示。生产必须显式设置 {@code BIDPULSE_AUTH_RSA_PRIVATE_KEY} /
+     * {@code BIDPULSE_AUTH_RSA_PUBLIC_KEY} 与各账号密码。
      */
     @Data
     public static class Auth {
