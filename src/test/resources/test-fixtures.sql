@@ -18,6 +18,8 @@ DELETE FROM bid_stat_hourly WHERE ad_id IN (900001, 900002, 900003);
 DELETE FROM ad_freq         WHERE ad_id IN (900001, 900002, 900003);
 -- 消费幂等用例专用事件前缀；正常竞价事件是随机 UUID，不受影响
 DELETE FROM processed_event WHERE event_id LIKE 'it-evt-%';
+-- 清理可能残留的 Outbox 事件，避免后台中继把上一用例的事件带到当前断言
+DELETE FROM bid_event_outbox;
 
 INSERT INTO ad (id, advertiser_id, title, creative_url, category_code, bid, daily_budget, status)
 VALUES

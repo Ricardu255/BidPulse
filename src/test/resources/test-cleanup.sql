@@ -8,3 +8,5 @@ DELETE FROM bid_stat_hourly WHERE ad_id IN (900001, 900002, 900003);
 DELETE FROM ad_freq         WHERE ad_id IN (900001, 900002, 900003);
 -- 消费幂等用例专用事件前缀
 DELETE FROM processed_event WHERE event_id LIKE 'it-evt-%';
+-- Outbox 事件由后台中继异步消费，清掉避免延迟事件污染后续用例
+DELETE FROM bid_event_outbox;

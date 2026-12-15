@@ -327,11 +327,11 @@ class BudgetServiceTest {
     }
 
     /**
-     * <b>P0 预算预热</b>：Redis 双 key 丢失后应用重启，检索阶段预热必须按 billing_event
-     * 当日汇总重建 spent/budget，绝不能再用 SET NX 写入整笔日预算绕过 NEEDS_SEED。
+     * <b>P0 预算预热</b>：Redis 双 key 丢失后应用重启，检索阶段预热绝不能写入整笔日预算
+     * 绕过 DB 重建；预热保持只读，首次扣减走 NEEDS_SEED 按 billing_event 当日汇总恢复。
      */
     @Test
-    void warmBudgets_recoversFromBillingEvent_whenBothKeysMissing() {
+    void warmBudgets_doesNotSeedFullBudget_whenBothKeysMissing_thenDeductRecoversFromBillingEvent() {
         String d = LocalDate.now().format(FMT);
         String budgetKey = "budget:900010:" + d;
         String spentKey = "spent:900010:" + d;
@@ -347,21 +347,22 @@ class BudgetServiceTest {
         ad.setDailyBudget(new BigDecimal("100.00"));
         budgetService.warmBudgets(List.of(ad));
 
-        assertEquals("3000", redis.opsForValue().get(spentKey),
-                "预热必须从账单恢复已消耗，而不是把 spent 留空/归零");
-        assertEquals("7000", redis.opsForValue().get(budgetKey),
-                "预热后余额应为 100 - 30 = 70 元");
+        assertFalse(redis.hasKey(budgetKey), "预热不得按整笔日预算创建 budget key");
+        assertFalse(redis.hasKey(spentKey), "spent 缺失时应交给扣减路径 NEEDS_SEED 重建");
 
         assertTrue(budgetService.deduct(900010L, new BigDecimal("100.00"), new BigDecimal("0.10")));
-        assertEquals("3010", redis.opsForValue().get(spentKey), "恢复后继续累加：3000 + 10 分");
+        assertEquals("3010", redis.opsForValue().get(spentKey),
+                "扣减重建应从账单 3000 分开始，再累加本次 10 分");
+        assertEquals("6990", redis.opsForValue().get(budgetKey),
+                "剩余应为 100 - 30 - 0.10 = 69.90 元");
     }
 
     /**
-     * 历史遗留的 budget-only 状态在预热时也必须被账单修正：budget 存在但 spent 缺失时，
-     * 不能信任预算值，SEED 脚本按 DB 账单覆盖两者。
+     * 历史遗留的 budget-only 状态：预热不信任也不修复它；首次扣减走 NEEDS_SEED
+     * 由 DB 账单覆盖重建两个 key，不能保留 100 元整笔额度。
      */
     @Test
-    void warmBudgets_repairsBudgetOnlyStateFromBillingEvent() {
+    void warmBudgets_doesNotTrustBudgetOnlyState_thenDeductRepairsFromBillingEvent() {
         String d = LocalDate.now().format(FMT);
         String budgetKey = "budget:900011:" + d;
         String spentKey = "spent:900011:" + d;
@@ -379,9 +380,11 @@ class BudgetServiceTest {
         ad.setDailyBudget(new BigDecimal("100.00"));
         budgetService.warmBudgets(List.of(ad));
 
-        assertEquals("3000", redis.opsForValue().get(spentKey));
-        assertEquals("7000", redis.opsForValue().get(budgetKey),
-                "budget-only 残留状态应按账单修正为 70 元，不能保留 100 元");
+        assertFalse(redis.hasKey(spentKey), "spent 缺失时预热不得写入");
+        assertTrue(budgetService.deduct(900011L, new BigDecimal("100.00"), new BigDecimal("0.10")));
+        assertEquals("3010", redis.opsForValue().get(spentKey));
+        assertEquals("6990", redis.opsForValue().get(budgetKey),
+                "budget-only 残留状态应由账单修正为 69.90 元，不能保留 100 元");
     }
 
     /**
