@@ -101,11 +101,7 @@ public class BidEventOutboxBuffer implements InitializingBean, DisposableBean {
         }
     }
 
-    /** 暴露给观测的计数（转发出骨架） */
-    public long droppedTotal() {
-        return flusher.droppedTotal();
-    }
-
+    /** 暴露给观测的计数 */
     public long flushedTotal() {
         return flusher.flushedTotal();
     }
@@ -116,7 +112,7 @@ public class BidEventOutboxBuffer implements InitializingBean, DisposableBean {
         for (OutboxEntry entry : batch) {
             String payload;
             try {
-                payload = objectMapper.writeValueAsString(entry.event());
+                payload = serialize(entry);
             } catch (Exception e) {
                 // 毒丸只跳过自己，不拖累整批；自家类型的序列化失败是程序 bug，用指标暴露
                 meterRegistry.counter(SERIALIZE_FAILURES_METRIC).increment();
@@ -139,7 +135,10 @@ public class BidEventOutboxBuffer implements InitializingBean, DisposableBean {
 
     /** 同步兜底：队列满时直接单条 INSERT（约 1ms）；异常由 enqueue 的 try-catch 统一兜住，不抛给主链路 */
     private void insertDirect(OutboxEntry entry) throws Exception {
-        String payload = objectMapper.writeValueAsString(entry.event());
-        jdbc.update(SQL, entry.eventId(), entry.partKey(), payload);
+        jdbc.update(SQL, entry.eventId(), entry.partKey(), serialize(entry));
+    }
+
+    private String serialize(OutboxEntry entry) {
+        return objectMapper.writeValueAsString(entry.event());
     }
 }

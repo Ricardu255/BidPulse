@@ -1,21 +1,18 @@
 package com.bidpulse.infra.redis;
 
-import com.bidpulse.config.BidPulseProperties;
 import com.bidpulse.entity.Ad;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-import static com.bidpulse.infra.redis.BudgetAmounts.toCents;
 import static com.bidpulse.infra.redis.BudgetKeys.DATE_FMT;
 import static com.bidpulse.infra.redis.BudgetKeys.budgetKey;
-import static com.bidpulse.infra.redis.BudgetKeys.keys;
 import static com.bidpulse.infra.redis.BudgetKeys.spentKey;
-import static com.bidpulse.infra.redis.BudgetLuaScripts.SEED_SCRIPT;
 
 /**
  * 检索阶段批量预热预算 key。
@@ -40,17 +37,23 @@ final class BudgetWarmup {
         Map<Long, Long> loadSpent(List<Long> adIds, LocalDate date);
     }
 
+    /** 统一走 BudgetService 的 SEED_SCRIPT 播种入口。 */
+    @FunctionalInterface
+    interface Seeder {
+        Long seed(Long adId, BigDecimal dailyBudget, long spentCents, LocalDate date);
+    }
+
     private final StringRedisTemplate redis;
-    private final BidPulseProperties props;
     private final SpentLoader spentLoader;
+    private final Seeder seeder;
 
     /** 已预热的广告 + 预热日期（epochDay）。 */
     private final Map<Long, Integer> warmedEpochDay = new ConcurrentHashMap<>();
 
-    BudgetWarmup(StringRedisTemplate redis, BidPulseProperties props, SpentLoader spentLoader) {
+    BudgetWarmup(StringRedisTemplate redis, SpentLoader spentLoader, Seeder seeder) {
         this.redis = redis;
-        this.props = props;
         this.spentLoader = spentLoader;
+        this.seeder = seeder;
     }
 
     public void warm(List<Ad> candidates) {
@@ -79,7 +82,6 @@ final class BudgetWarmup {
         }
 
         String date = todayDate.format(DATE_FMT);
-        long ttl = Math.max(1, props.getBudget().getKeyTtlSeconds());
 
         // 1) 只做批量读取与缺失检测：一次性取回 budget/spent 两个 key
         List<String> redisKeys = new ArrayList<>(toWarm.size() * 2);
@@ -117,10 +119,7 @@ final class BudgetWarmup {
             }
             for (Ad ad : needSeed) {
                 long spentCents = Math.max(0L, dbSpent.getOrDefault(ad.getId(), 0L));
-                Long remain = redis.execute(SEED_SCRIPT, keys(ad.getId(), todayDate),
-                        String.valueOf(toCents(ad.getDailyBudget())),
-                        String.valueOf(spentCents),
-                        String.valueOf(ttl));
+                Long remain = seeder.seed(ad.getId(), ad.getDailyBudget(), spentCents, todayDate);
                 if (remain == null) {
                     throw new IllegalStateException("预算预热播种无返回 adId=" + ad.getId());
                 }

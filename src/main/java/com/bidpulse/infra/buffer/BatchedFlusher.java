@@ -48,9 +48,16 @@ final class BatchedFlusher<T> {
         RETRY_BATCH
     }
 
-    /** 重试批次的初始退避与上限（ms）。 */
-    private static final long RETRY_INITIAL_MS = 100;
-    private static final long RETRY_MAX_MS = 1000;
+    /** 重试退避策略（毫秒）：指数增长，上限封顶。 */
+    record RetryPolicy(long initialMs, long maxMs) {
+        static final RetryPolicy DEFAULT = new RetryPolicy(100, 1000);
+
+        RetryPolicy {
+            if (initialMs <= 0 || maxMs < initialMs) {
+                throw new IllegalArgumentException("非法重试退避参数: initial=" + initialMs + ", max=" + maxMs);
+            }
+        }
+    }
 
     private final String name;
     private final int queueCap;
@@ -61,6 +68,7 @@ final class BatchedFlusher<T> {
     /** 批量落库动作；抛异常视为「本批失败」，处理方式见 failurePolicy */
     private final Consumer<List<T>> flushAction;
     private final FailurePolicy failurePolicy;
+    private final RetryPolicy retryPolicy;
 
     private final ArrayBlockingQueue<T> queue;
     private final Thread flusher;
@@ -80,6 +88,13 @@ final class BatchedFlusher<T> {
 
     BatchedFlusher(String name, int queueCap, int batchSize, long flushMs,
                    boolean dedupWithinBatch, Consumer<List<T>> flushAction, FailurePolicy failurePolicy) {
+        this(name, queueCap, batchSize, flushMs, dedupWithinBatch, flushAction, failurePolicy,
+                RetryPolicy.DEFAULT);
+    }
+
+    BatchedFlusher(String name, int queueCap, int batchSize, long flushMs,
+                   boolean dedupWithinBatch, Consumer<List<T>> flushAction, FailurePolicy failurePolicy,
+                   RetryPolicy retryPolicy) {
         this.name = name;
         this.queueCap = queueCap;
         this.batchSize = batchSize;
@@ -87,6 +102,7 @@ final class BatchedFlusher<T> {
         this.dedupWithinBatch = dedupWithinBatch;
         this.flushAction = flushAction;
         this.failurePolicy = failurePolicy;
+        this.retryPolicy = retryPolicy;
         this.queue = new ArrayBlockingQueue<>(queueCap);
         this.flusher = new Thread(this::loop, name);
         this.flusher.setDaemon(true);
@@ -223,7 +239,7 @@ final class BatchedFlusher<T> {
         // 传活引用会让动作拿到的批在返回后被 clearBatch 清空。
         List<T> batch = new ArrayList<>(dedupWithinBatch ? setBatch : listBatch);
         int n = batch.size();
-        long backoffMs = RETRY_INITIAL_MS;
+        long backoffMs = retryPolicy.initialMs();
 
         while (true) {
             try {
@@ -256,7 +272,7 @@ final class BatchedFlusher<T> {
                     // 仍在运行时由外层循环重新处理当前批（不丢数据）
                     return;
                 }
-                backoffMs = Math.min(backoffMs * 2, RETRY_MAX_MS);
+                backoffMs = Math.min(backoffMs * 2, retryPolicy.maxMs());
             }
         }
     }

@@ -106,7 +106,7 @@ class AuthServiceTest {
     @Test
     @DisplayName("白名单写入失败（Redis 故障）时登录必须失败（fail-closed）")
     void loginFailsWhenWhitelistUnavailable() {
-        AuthService service = new AuthService(props(), mapper, failingStore());
+        AuthService service = authService(props(), failingStore());
 
         assertEquals(503, assertThrows(BizException.class,
                 () -> service.login("admin", "admin-pass")).getStatus());
@@ -117,7 +117,7 @@ class AuthServiceTest {
     void refreshFailsWhenWhitelistUnavailable() {
         AuthService service = service();
         AuthService.LoginResult result = service.login("admin", "admin-pass");
-        AuthService broken = new AuthService(props(), mapper, failingStore());
+        AuthService broken = authService(props(), failingStore());
 
         assertEquals(401, assertThrows(BizException.class,
                 () -> broken.refresh(result.refreshToken())).getStatus());
@@ -128,13 +128,17 @@ class AuthServiceTest {
     void invalidRoleFallsBackToViewer() {
         BidPulseProperties props = props();
         props.getAuth().getUsers().get("viewer").setRole("ROOT");
-        AuthService service = new AuthService(props, mapper, new InMemoryRefreshTokenStore());
+        AuthService service = authService(props, new InMemoryRefreshTokenStore());
 
         assertEquals("VIEWER", service.login("viewer", "viewer-pass").role());
     }
 
     private AuthService service() {
-        return new AuthService(props(), mapper, new InMemoryRefreshTokenStore());
+        return authService(props(), new InMemoryRefreshTokenStore());
+    }
+
+    private AuthService authService(BidPulseProperties props, RefreshTokenStore store) {
+        return new AuthService(props, new Rs256TokenCodec(props, mapper), store);
     }
 
     private static BidPulseProperties props() {

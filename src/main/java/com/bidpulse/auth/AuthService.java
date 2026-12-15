@@ -2,19 +2,13 @@ package com.bidpulse.auth;
 
 import com.bidpulse.api.BizException;
 import com.bidpulse.config.BidPulseProperties;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
-import java.security.Signature;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -51,10 +45,6 @@ public class AuthService {
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final char[] PASSWORD_ALPHABET =
             "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789".toCharArray();
-    /** JWS 头固定为 RS256 JWT；签名覆盖「header.payload」的 base64url 原文 */
-    private static final String HEADER_B64 =
-            Base64.getUrlEncoder().withoutPadding()
-                    .encodeToString("{\"alg\":\"RS256\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8));
     private static final String TYPE_ACCESS = "access";
     private static final String TYPE_REFRESH = "refresh";
 
@@ -62,23 +52,21 @@ public class AuthService {
     private final String dummyHash;
 
     private final Map<String, Account> accounts;
-    private final java.security.KeyPair keyPair;
     private final Duration accessTtl;
     private final Duration refreshTtl;
     private final RefreshTokenStore refreshTokenStore;
     private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
-    private final ObjectMapper objectMapper;
+    private final Rs256TokenCodec tokenCodec;
 
-    public AuthService(BidPulseProperties props, ObjectMapper objectMapper,
+    public AuthService(BidPulseProperties props, Rs256TokenCodec tokenCodec,
                        RefreshTokenStore refreshTokenStore) {
-        this.objectMapper = objectMapper;
+        this.tokenCodec = tokenCodec;
         this.refreshTokenStore = refreshTokenStore;
         this.dummyHash = encoder.encode("not-a-real-password");
 
         BidPulseProperties.Auth cfg = props.getAuth();
         this.accessTtl = Duration.ofSeconds(Math.max(60, cfg.getAccessTokenTtlSeconds()));
         this.refreshTtl = Duration.ofSeconds(Math.max(120, cfg.getRefreshTokenTtlSeconds()));
-        this.keyPair = RsaKeys.resolve(cfg);
         this.accounts = buildAccounts(cfg.getUsers());
 
         if (accounts.isEmpty()) {
@@ -105,7 +93,7 @@ public class AuthService {
      * 轮转未命中（过期/已用/已撤销/伪造）统一 401，不区分原因，避免向攻击者泄露可分辨信号。
      */
     public LoginResult refresh(String refreshToken) {
-        TokenPayload payload = parse(refreshToken, TYPE_REFRESH);
+        Rs256TokenCodec.TokenPayload payload = tokenCodec.parse(refreshToken, TYPE_REFRESH);
         if (!refreshTokenStore.rotate(payload.jti(), payload.sub())) {
             throw BizException.unauthorized("刷新令牌已失效或已撤销，请重新登录");
         }
@@ -119,7 +107,7 @@ public class AuthService {
 
     /** 注销：撤销 refresh 的白名单 jti。best-effort，幂等；access 在 ≤15 分钟内自然过期。 */
     public void logout(String refreshToken) {
-        TokenPayload payload = parse(refreshToken, TYPE_REFRESH);
+        Rs256TokenCodec.TokenPayload payload = tokenCodec.parse(refreshToken, TYPE_REFRESH);
         refreshTokenStore.revoke(payload.jti());
         log.info("注销成功 username={} jti={}", payload.sub(), payload.jti());
     }
@@ -130,7 +118,7 @@ public class AuthService {
             return Optional.empty();
         }
         try {
-            TokenPayload payload = parse(token, TYPE_ACCESS);
+            Rs256TokenCodec.TokenPayload payload = tokenCodec.parse(token, TYPE_ACCESS);
             Role role = Role.from(payload.role());
             if (role == null || payload.sub() == null || payload.sub().isBlank()) {
                 return Optional.empty();
@@ -152,8 +140,8 @@ public class AuthService {
             throw BizException.unavailable("登录服务暂不可用（刷新令牌白名单写入失败），请稍后重试");
         }
         try {
-            String accessToken = compact(TYPE_ACCESS, username, role.name(), accessJti, accessExp);
-            String refreshToken = compact(TYPE_REFRESH, username, role.name(), refreshJti, refreshExp);
+            String accessToken = tokenCodec.issue(TYPE_ACCESS, username, role.name(), accessJti, accessExp);
+            String refreshToken = tokenCodec.issue(TYPE_REFRESH, username, role.name(), refreshJti, refreshExp);
             return new LoginResult(accessToken, refreshToken, username, role.name(),
                     Instant.ofEpochSecond(accessExp).toString(),
                     Instant.ofEpochSecond(refreshExp).toString());
@@ -161,69 +149,6 @@ public class AuthService {
             // 签发失败：白名单里已经登记的 refresh jti 必须撤掉，不留幽灵令牌
             refreshTokenStore.revoke(refreshJti);
             throw new IllegalStateException("签发双令牌失败", e);
-        }
-    }
-
-    /** 签发一段 RS256 JWS（三段式 base64url）。 */
-    private String compact(String type, String sub, String role, String jti, long exp)
-            throws Exception {
-        long iat = Instant.now().getEpochSecond();
-        String payloadJson = objectMapper.writeValueAsString(
-                new TokenPayload(sub, role, type, jti, exp, iat));
-        String payloadB64 = Base64.getUrlEncoder().withoutPadding()
-                .encodeToString(payloadJson.getBytes(StandardCharsets.UTF_8));
-        byte[] signature = sign((HEADER_B64 + "." + payloadB64).getBytes(StandardCharsets.UTF_8));
-        return HEADER_B64 + "." + payloadB64 + "."
-                + Base64.getUrlEncoder().withoutPadding().encodeToString(signature);
-    }
-
-    private byte[] sign(byte[] content) throws Exception {
-        Signature signature = Signature.getInstance("SHA256withRSA");
-        signature.initSign(keyPair.getPrivate());
-        signature.update(content);
-        return signature.sign();
-    }
-
-    /**
-     * 验签 + 解析 + 类型与过期校验；不符合预期类型或已过期抛 401。
-     * 签名比较用 {@link MessageDigest#isEqual}（常量时间）。
-     */
-    private TokenPayload parse(String token, String expectedType) {
-        if (token == null || token.isBlank()) {
-            throw BizException.unauthorized("令牌缺失");
-        }
-        String[] parts = token.split("\\.", -1);
-        if (parts.length != 3) {
-            throw BizException.unauthorized("令牌格式错误");
-        }
-        try {
-            byte[] signedContent = (parts[0] + "." + parts[1]).getBytes(StandardCharsets.UTF_8);
-            byte[] expected = sign(signedContent);
-            byte[] actual = Base64.getUrlDecoder().decode(parts[2]);
-            if (!MessageDigest.isEqual(expected, actual)) {
-                throw BizException.unauthorized("令牌验签失败");
-            }
-            JsonNode payload = objectMapper.readTree(Base64.getUrlDecoder().decode(parts[1]));
-            long exp = payload.path("exp").asLong(0);
-            if (exp <= Instant.now().getEpochSecond()) {
-                throw BizException.unauthorized("令牌已过期");
-            }
-            if (!expectedType.equals(payload.path("typ").asString())) {
-                // access 当 refresh 用（或反之）一律拒绝：两种令牌的攻击面与撤销模型不同
-                throw BizException.unauthorized("令牌类型不匹配");
-            }
-            return new TokenPayload(
-                    payload.path("sub").asString(null),
-                    payload.path("role").asString(null),
-                    payload.path("typ").asString(),
-                    payload.path("jti").asString(null),
-                    exp,
-                    payload.path("iat").asLong(0));
-        } catch (BizException e) {
-            throw e;
-        } catch (Exception e) {
-            log.debug("令牌解析异常: {} - {}", e.getClass().getSimpleName(), e.getMessage());
-            throw BizException.unauthorized("令牌解析失败");
         }
     }
 
@@ -261,9 +186,6 @@ public class AuthService {
     }
 
     private record Account(String passwordHash, Role role) {
-    }
-
-    private record TokenPayload(String sub, String role, String typ, String jti, long exp, long iat) {
     }
 
     /**
