@@ -13,7 +13,7 @@ BidPulse 是一个前后端分离的 RTB 竞价演示项目：
 - **后端**：Spring Boot 单体，按「HTTP 边界 / 竞价领域 / 基础设施 / 定时任务 / 控制台 BFF」分层；
 - **前端**：独立的 `console-ui/`，Vue 3 + Vite，只通过 `/console-api/v1` 访问后端；
 - **数据**：MySQL 存广告与账单，Redis 存预算/频次，Kafka 承载异步计费事件；
-- **认证**：控制台与 `/admin/**` 使用 Bearer token + 角色；写操作与安全拒绝（401/403）写审计表。
+- **认证**：控制台与 `/admin/**` 使用 RS256 双令牌（access 15 分钟无状态验签 + refresh 7 天 Redis 白名单，轮转单次有效）+ 角色；写操作与安全拒绝（401/403）写审计表。
 
 ---
 
@@ -71,7 +71,8 @@ com.bidpulse
 │  ├─ BizException      业务异常 + HTTP 状态码
 │  └─ GlobalExceptionHandler
 ├─ bid/                 竞价领域
-│  ├─ BidService        检索 → 预算裁决 → 二价 → 兜底 → 事件旁路
+│  ├─ AdCandidateCache  定向签名 → 候选列表（TTL 抖动 + single-flight）
+│  ├─ BidService        检索（先缓存） → 预算裁决 → 二价 → 兜底 → 事件入 Outbox
 │  ├─ BidTraceBuilder   控制台决策轨迹（候选裁决/兜底原因/耗时），包内可见
 │  ├─ PricingPolicy     纯函数：二价、最小加价、分单位量化
 │  ├─ FallbackAdProvider 三级兜底缓存
@@ -109,7 +110,7 @@ BidController
      → BudgetService.deduct（Redis Lua 原子预算 + 频次）
      → PricingPolicy（二价）
      → FallbackAdProvider（失败收敛）
-     → Kafka publisher + BidDetailBuffer（异步旁路）
+     → BidEventOutboxBuffer + BidDetailBuffer（异步旁路）
 ```
 
 排查时优先看 `BidService` 的编排顺序；定价只改 `PricingPolicy`；预算/频次先看 `BudgetService` 的流程，Lua 在 `BudgetLuaScripts`，key 在 `BudgetKeys`。
@@ -150,7 +151,7 @@ console-ui/src
   → Redis Lua（频次 + 预算 + 扣减）
   → 二价计费
   → 兜底（任何失败）
-  → 返回 + Kafka 事件旁路
+  → 返回 + 事件入 Outbox（中继 → Kafka）
 ```
 
 ### 5.2 控制台读/写
@@ -277,7 +278,7 @@ src/test/java/com/bidpulse
 | 实例内状态 | 熔断器、预热集合、明细队列、对账报告、兜底缓存 | 共享化或加跨实例失效；预算正确性仍以 Redis Lua + DB 账单为准 |
 | Kafka | 1 Broker，RF=1 | ≥3 Broker，RF=3，`min.insync.replicas=2`，`acks=all` |
 | Redis | 无 AOF/RDB | AOF everysec / RDB + 主从/Sentinel；Cluster 需 hash tag |
-| 鉴权 | 本地账号 + Bearer token | 企业 SSO/MFA、登录限流、token 撤销、审计保留策略 |
+| 鉴权 | 本地账号 + RS256 双令牌（refresh 白名单可撤销） | 企业 SSO/MFA、登录限流、密钥轮转、审计保留策略 |
 | 配置/密钥 | 环境变量注入；`@Validated` 启动校验；`prod` 缺密钥拒绝启动 | 接入 Vault/KMS/云 Secret Manager，密钥轮换与最小权限 |
 
 **面试口径**：应用层的一致性机制（Lua、幂等、DLT、对账）与基础设施高可用是两层问题；当前项目只证明前者。不要把 demo 说成“分布式高可用”。

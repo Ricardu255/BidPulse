@@ -54,7 +54,7 @@ public class BidPulseProperties {
     @Valid
     private Fallback fallback = new Fallback();
     @Valid
-    private Detail detail = new Detail();
+    private Outbox outbox = new Outbox();
     @Valid
     private Kafka kafka = new Kafka();
     @Valid
@@ -93,6 +93,24 @@ public class BidPulseProperties {
         @Min(value = 1, message = "bidpulse.bid.candidate-limit 必须在 1~500 之间")
         @Max(value = 500, message = "bidpulse.bid.candidate-limit 必须在 1~500 之间")
         private int candidateLimit = 50;
+
+        /**
+         * 候选检索读缓存配置。
+         *
+         * <p>缓存键是定向签名（region/age/gender/category），值是候选列表。
+         * 管理端增删改广告在事务 afterCommit 后全量失效；耗尽状态(3)不做主动失效，
+         * 靠 TTL 自然过期（正确性由 Redis Lua 扣减保证，缓存只影响检索效率）。
+         */
+        private CandidateCache candidateCache = new CandidateCache();
+
+        @Data
+        public static class CandidateCache {
+            /** false 时检索直读 MySQL（M1 基线行为），用于 A/B 对照 */
+            private boolean enabled = true;
+            /** 缓存 TTL 基准（ms）；实际 TTL = 基准 × (100%~130%) 按键哈希确定性抖动，抗雪崩 */
+            @Min(value = 100, message = "bidpulse.bid.candidate-cache.ttl-ms 不能小于 100")
+            private long ttlMs = 3000;
+        }
     }
 
     /**
@@ -158,10 +176,29 @@ public class BidPulseProperties {
         private long retryBackoffMs = 30000;
     }
 
+    /**
+     * 竞价事件 Outbox 配置。
+     *
+     * <p>事件先落 {@code bid_event_outbox} 表（与业务数据同享 DB 持久性），
+     * 再由中继任务发往 Kafka——Kafka 故障期间事件只会在表里堆积，不会丢失。
+     */
     @Data
-    public static class Detail {
-        /** 测量专用：true 时退化为同步单条 INSERT（模拟 M1 基线） */
-        private boolean syncInsert = false;
+    public static class Outbox {
+        /** 主链路事件缓冲队列容量：溢出时退化为同步 INSERT，绝不丢事件 */
+        @Min(value = 100, message = "bidpulse.outbox.queue-cap 不能小于 100")
+        private int queueCap = 20_000;
+        /** 缓冲攒批条数 */
+        @Min(value = 1, message = "bidpulse.outbox.batch-size 不能小于 1")
+        private int batchSize = 200;
+        /** 缓冲最长等待（ms）：低流量下事件落库的最大延迟 */
+        @Min(value = 10, message = "bidpulse.outbox.flush-ms 不能小于 10")
+        private long flushMs = 200;
+        /** 中继轮询间隔（ms）；fixedDelay 保证上一轮发完才开始下一轮，天然不重叠 */
+        @Min(value = 50, message = "bidpulse.outbox.relay-interval-ms 不能小于 50")
+        private long relayIntervalMs = 500;
+        /** 单条事件发送确认超时（ms）；超时视为失败，行保留到下一轮重试 */
+        @Min(value = 100, message = "bidpulse.outbox.send-timeout-ms 不能小于 100")
+        private long sendTimeoutMs = 3000;
     }
 
     @Data
@@ -384,14 +421,18 @@ public class BidPulseProperties {
      */
     @Data
     public static class Auth {
-        /** Bearer token 有效期（秒），默认 8 小时 */
-        @Min(value = 60, message = "bidpulse.auth.token-ttl-seconds 不能小于 60")
-        private long tokenTtlSeconds = 28800;
-        /** HMAC-SHA256 签名密钥；为空时启动生成随机密钥，重启后旧 token 失效 */
-        private String secret = "";
-        /** 用户名 -> 账号配置 */
-        @Valid
-        private Map<String, AuthUser> users = new LinkedHashMap<>();
+        /** access 令牌有效期（秒），默认 15 分钟：短有效期兜住泄露窗口，到期用 refresh 轮转 */
+        @Min(value = 60, message = "bidpulse.auth.access-token-ttl-seconds 不能小于 60")
+        private long accessTokenTtlSeconds = 900;
+        /** refresh 令牌有效期（秒），默认 7 天：jti 存 Redis 白名单，可即时撤销 */
+        @Min(value = 120, message = "bidpulse.auth.refresh-token-ttl-seconds 不能小于 120")
+        private long refreshTokenTtlSeconds = 604800;
+        /** RS256 私钥（PKCS#8 PEM 文本）；与公钥必须同时提供或同时留空，留空时启动生成一次性密钥 */
+        private String rsaPrivateKeyPem = "";
+        /** RS256 公钥（X.509 PEM 文本） */
+        private String rsaPublicKeyPem = "";
+        /** 用户名 -> 账号配置（@Valid 加在值类型上，符合 Bean Validation 容器元素校验约定） */
+        private Map<String, @Valid AuthUser> users = new LinkedHashMap<>();
     }
 
     @Data

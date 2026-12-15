@@ -16,7 +16,8 @@ class ProductionConfigGuardTest {
 
         List<String> missing = ProductionConfigGuard.missingSecrets(props, "");
 
-        assertTrue(missing.contains("BIDPULSE_AUTH_SECRET"));
+        assertTrue(missing.contains("BIDPULSE_AUTH_RSA_PRIVATE_KEY"));
+        assertTrue(missing.contains("BIDPULSE_AUTH_RSA_PUBLIC_KEY"));
         assertTrue(missing.contains("BIDPULSE_DB_PASSWORD（或 MYSQL_PASSWORD）"));
         assertTrue(missing.contains("BIDPULSE_ADMIN_PASSWORD"));
     }
@@ -24,7 +25,8 @@ class ProductionConfigGuardTest {
     @Test
     void reportsMissingUserList() {
         BidPulseProperties props = new BidPulseProperties();
-        props.getAuth().setSecret("configured-secret");
+        props.getAuth().setRsaPrivateKeyPem("private");
+        props.getAuth().setRsaPublicKeyPem("public");
 
         List<String> missing = ProductionConfigGuard.missingSecrets(props, "db-password");
 
@@ -34,7 +36,8 @@ class ProductionConfigGuardTest {
     @Test
     void passesWhenAllSecretsAreConfigured() {
         BidPulseProperties props = new BidPulseProperties();
-        props.getAuth().setSecret("configured-secret");
+        props.getAuth().setRsaPrivateKeyPem("private");
+        props.getAuth().setRsaPublicKeyPem("public");
         props.getAuth().getUsers().put("admin", user("admin-password"));
 
         assertTrue(ProductionConfigGuard.missingSecrets(props, "db-password").isEmpty());

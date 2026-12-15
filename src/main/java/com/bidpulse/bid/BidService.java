@@ -4,9 +4,9 @@ import com.bidpulse.entity.Ad;
 import com.bidpulse.infra.persistence.AdMapper;
 import com.bidpulse.infra.redis.BudgetService;
 import com.bidpulse.event.BidEvent;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.bidpulse.infra.kafka.BidEventPublisher;
+import tools.jackson.databind.ObjectMapper;
 import com.bidpulse.infra.buffer.BidDetailBuffer;
+import com.bidpulse.infra.buffer.BidEventOutboxBuffer;
 import com.bidpulse.infra.buffer.ExhaustedBuffer;
 import com.bidpulse.breaker.BreakerGate;
 import com.bidpulse.breaker.BreakerOpenException;
@@ -43,12 +43,15 @@ import com.bidpulse.entity.BidLog;
  *       兜底广告（代码静态常量作最后保底），<b>绝不返回空广告、绝不请求失败</b>。</li>
  * </ul>
  *
- * <p><b>M6（事件旁路）</b>：每次 {@code /bid} 在 return 之前都会通过 {@link BidEventPublisher}
- * 异步投递一条 {@link BidEvent} 到 Kafka（分区键=adId），由三个独立消费组异步落库。
- * 发送是 fire-and-forget 且包在 try-catch 中，<b>绝不增加延迟、绝不因 Kafka 故障影响主链路</b>。
+ * <p><b>M6→M10（事件旁路升级为 Outbox）</b>：每次 {@code /bid} 在 return 之前把一条
+ * {@link BidEvent} 写进 {@link BidEventOutboxBuffer}（µs 级 offer，队列满同步兜底 INSERT），
+ * 中继任务再发往 Kafka，由三个独立消费组异步落库。<b>绝不增加延迟、绝不因 Kafka 故障
+ * 影响主链路</b>；Kafka 故障期间事件在 outbox 表堆积，恢复后续传——从
+ * 「fire-and-forget + 对账兜底」升级为「DB 至少一次 + 对账双保险」。
  *
- * <p>注意：主链路<b>不读</b>本地广告缓存、<b>不</b>同步写 MQ——竞价事件与竞价明细都在返回之后异步处理：
- * 事件走 Kafka 旁路（不可丢），明细走本地有界队列批量落库（可丢、可采样）。
+ * <p>注意：主链路<b>不</b>同步写 MQ——竞价事件与竞价明细都在返回之后异步处理：
+ * 事件走 outbox → Kafka（不可丢），明细走本地有界队列批量落库（可丢、可采样）。
+ * 候选检索走 {@link AdCandidateCache} 读缓存（TTL 抖动 + 管理端失效 + single-flight）。
  */
 @Slf4j
 @Service
@@ -57,7 +60,7 @@ public class BidService {
     private final AdMapper adMapper;
     private final BudgetService budgetService;
     private final FallbackAdProvider fallbackAdProvider;
-    private final BidEventPublisher bidEventPublisher;
+    private final BidEventOutboxBuffer bidEventOutboxBuffer;
     /** M7：竞价明细异步落库缓冲（本地有界队列 + 后台批量刷盘） */
     private final BidDetailBuffer bidDetailBuffer;
     /** M9：「预算耗尽」状态回写缓冲（本地有界队列 + 后台批量 UPDATE） */
@@ -72,6 +75,9 @@ public class BidService {
 
     /** M5/M8：DB 与 Redis 各自独立的熔断门（impl 可切 sentinel / local），互不影响 */
     private final BreakerGate dbBreaker;
+
+    /** M11：候选检索读缓存（TTL 抖动 + 管理端失效 + single-flight） */
+    private final AdCandidateCache candidateCache;
     private final BreakerGate redisBreaker;
 
     /**
@@ -96,8 +102,9 @@ public class BidService {
 
     public BidService(AdMapper adMapper,
                       BudgetService budgetService,
+                      AdCandidateCache candidateCache,
                       FallbackAdProvider fallbackAdProvider,
-                      BidEventPublisher bidEventPublisher,
+                      BidEventOutboxBuffer bidEventOutboxBuffer,
                       BidDetailBuffer bidDetailBuffer,
                       ExhaustedBuffer exhaustedBuffer,
                       BidPulseProperties props,
@@ -106,8 +113,9 @@ public class BidService {
                       @Qualifier("redisBreakerGate") BreakerGate redisBreaker) {
         this.adMapper = adMapper;
         this.budgetService = budgetService;
+        this.candidateCache = candidateCache;
         this.fallbackAdProvider = fallbackAdProvider;
-        this.bidEventPublisher = bidEventPublisher;
+        this.bidEventOutboxBuffer = bidEventOutboxBuffer;
         this.bidDetailBuffer = bidDetailBuffer;
         this.exhaustedBuffer = exhaustedBuffer;
         this.props = props;
@@ -197,9 +205,9 @@ public class BidService {
             return r;
         }
 
-        // 检索阶段预算预热：为本次候选惰性补建 Redis 预算 key（SET NX + TTL）。
-        // 本地按「今日已预热广告」过滤，避免每个请求对同一批候选重复 SET NX；
-        // best-effort：失败忽略，计费时 Lua 也会带 TTL 惰性播种。
+        // 检索阶段预算预热：批量检测缺失 key，缺 spent 时按 billing_event 当日汇总恢复，
+        // 缺 budget 时按 spent 反推；绝不单独写入整笔日预算绕过 DB 重建。
+        // 本地按「今日已预热广告」过滤；best-effort：失败忽略，计费时 Lua 仍会 NEEDS_SEED 重建。
         try {
             budgetService.warmBudgets(matched);
             if (trace != null) {
@@ -533,10 +541,11 @@ public class BidService {
     }
 
     /**
-     * M6：构造并发布竞价事件（旁路）。无论胜出还是兜底，都发送一条事件供下游三消费组使用。
-     * 内部已 try-catch，任何异常都不影响主链路返回。
+     * M10：构造竞价事件并写入 Outbox 缓冲。无论胜出还是兜底，都落一条事件供下游三消费组使用。
+     * 写入失败（同步兜底 INSERT 也失败）只记日志，绝不影响主链路返回；
+     * 丢账风险由 BudgetReconJob 对账兜底暴露。
      */
-    private void publishBidEvent(String requestId, String region, String userId, BidRequest.Result r) {
+    private void recordBidEvent(String requestId, String region, String userId, BidRequest.Result r) {
         try {
             BidEvent e = BidEvent.builder()
                     .eventId(UUID.randomUUID().toString().replace("-", ""))
@@ -552,7 +561,7 @@ public class BidService {
                     .hasAd(Boolean.TRUE.equals(r.getHasAd()))
                     .priceMode(r.getPriceMode() == null ? 0 : r.getPriceMode())
                     .build();
-            bidEventPublisher.publish(e);
+            bidEventOutboxBuffer.enqueue(e);
         } catch (Exception ex) {
             log.warn("发布竞价事件失败（忽略，不影响竞价返回）requestId={}: {}", requestId, ex.getMessage());
         }
@@ -569,7 +578,7 @@ public class BidService {
     private void emit(String requestId, BidRequest req, BidRequest.Result r,
                       int costMs, int candidateCostMs, int billCostMs) {
         // 1) 计费事件旁路（Kafka，fire-and-forget，不阻塞）
-        publishBidEvent(requestId, req.getRegion(), req.getUserId(), r);
+        recordBidEvent(requestId, req.getRegion(), req.getUserId(), r);
         // 2) 竞价明细入本地有界队列，后台线程批量落库（可丢、可采样）
         try {
             BidLog detail = new BidLog();
@@ -617,7 +626,8 @@ public class BidService {
     }
 
     /**
-     * ① 候选检索：熔断 OPEN 直接短路；否则同步调用 DB。
+     * ① 候选检索：先查候选缓存（命中 µs 级返回），miss 时 single-flight 回源 DB。
+     * 熔断 OPEN 直接短路（不进缓存语义）；否则同步调用 DB。
      *
      * <p><b>M9（去线程池）</b>：不再用「线程池 + {@code get(timeout)}」包裹，改同步调用，
      * 超时下沉到 SQL 层，由两道闸门负责：
@@ -630,16 +640,32 @@ public class BidService {
      * @return 候选列表；任一失败（熔断/超时/异常）返回 null，由调用方走兜底
      */
     private List<Ad> retrieveCandidates(BidRequest req) {
+        // 缓存键 = 定向签名；命中完全跳过 DB。管理端写路径在事务 afterCommit 全量失效。
+        // 归一化后的参数同时用于缓存键与 SQL：空串统一成 null，避免「未传类目」与
+        // 「category_code = ''」错误命中同一份缓存。
+        String region = AdCandidateCache.normalize(req.getRegion());
+        String ageBucket = AdCandidateCache.normalize(
+                TargetingResolver.resolveAgeBucket(req.getAge(), req.getAgeBucket()));
+        String gender = AdCandidateCache.normalize(TargetingResolver.toGender(req.getGender()));
+        String categoryCode = AdCandidateCache.normalize(req.getCategoryCode());
+        int limit = props.getBid().getCandidateLimit();
+        String cacheKey = AdCandidateCache.key(region, ageBucket, gender, categoryCode, limit);
         try {
-            // 熔断门在外、SQL 在内：门测到的是这次 DB 调用的真实 RT，
+            // 熔断门在外、SQL 在内（仅缓存 miss 时执行）：门测到的是这次 DB 调用的真实 RT，
             // 慢调用比例可直接捕捉「DB 变慢」，无需手工计时上报。
             // 超时由 SQL hint(800ms) + MyBatis timeout(1s) 兜住。
-            return dbBreaker.call(() -> adMapper.findCandidates(
-                    req.getRegion(),
-                    TargetingResolver.resolveAgeBucket(req.getAge(), req.getAgeBucket()),
-                    TargetingResolver.toGender(req.getGender()),
-                    req.getCategoryCode(),
-                    props.getBid().getCandidateLimit()));
+            // loader 抛出的异常（熔断短路/超时/异常）直接上抛、绝不写入缓存。
+            return candidateCache.get(cacheKey, () -> {
+                try {
+                    return dbBreaker.call(() -> adMapper.findCandidates(
+                            region, ageBucket, gender, categoryCode, limit));
+                } catch (RuntimeException e) {
+                    throw e; // BreakerOpenException 等 unchecked 异常原样上抛
+                } catch (Exception e) {
+                    // Supplier 不能声明受检异常：包装成 unchecked 穿透缓存层，由外层统一兜底
+                    throw new IllegalStateException("候选检索失败", e);
+                }
+            });
         } catch (BreakerOpenException e) {
             // 熔断未放行：短路，本次未触达 DB
             log.warn("候选检索熔断短路（DB 未放行），走兜底");

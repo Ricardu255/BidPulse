@@ -25,6 +25,8 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -121,7 +123,7 @@ public class BudgetService {
         this.jdbc = jdbc;
         this.props = props;
         this.reader = new BudgetReader(redis, props);
-        this.warmup = new BudgetWarmup(redis, props);
+        this.warmup = new BudgetWarmup(redis, props, this::spentCentsByAd);
     }
 
     /** 读取某广告当天的预算状态；只读，不触发播种。 */
@@ -144,7 +146,7 @@ public class BudgetService {
         return reader.peekBalances(ads);
     }
 
-    /** 检索阶段批量预热；具体去重与 pipeline 在 {@link BudgetWarmup}。 */
+    /** 检索阶段批量预热；缺失检测与按账单恢复在 {@link BudgetWarmup}。 */
     public void warmBudgets(List<Ad> candidates) {
         warmup.warm(candidates);
     }
@@ -315,29 +317,51 @@ public class BudgetService {
      * 只有数据源 {@code socketTimeout=3000} 兜底——那是 3 秒，远超竞价总预算。
      */
     private long spentCentsFromDb(Long adId, LocalDate date) {
+        return spentCentsByAd(List.of(adId), date).getOrDefault(adId, 0L);
+    }
+
+    /**
+     * 批量汇总一批广告在指定日期的 billing_event 已消耗（分），供预算预热使用。
+     *
+     * <p>与 {@link #spentCentsFromDb} 共用同一条查询路径与 1 秒语句超时：
+     * 预热时缺失 spent 的候选一次性查库，避免逐个候选串行往返。
+     */
+    Map<Long, Long> spentCentsByAd(List<Long> adIds, LocalDate date) {
+        if (adIds == null || adIds.isEmpty()) {
+            return Map.of();
+        }
         ZoneId zone = ZoneId.systemDefault();
         long start = date.atStartOfDay(zone).toInstant().toEpochMilli();
         long end = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
-        String sql = "SELECT COALESCE(SUM(pay_price), 0) FROM billing_event "
-                + "WHERE ad_id = ? AND ts >= ? AND ts < ?";
-        BigDecimal sum = jdbc.execute((ConnectionCallback<BigDecimal>) con -> {
+        String placeholders = String.join(",", Collections.nCopies(adIds.size(), "?"));
+        String sql = "SELECT ad_id, COALESCE(SUM(pay_price), 0) FROM billing_event "
+                + "WHERE ad_id IN (" + placeholders + ") AND ts >= ? AND ts < ? GROUP BY ad_id";
+        Map<Long, Long> sums = jdbc.execute((ConnectionCallback<Map<Long, Long>>) con -> {
+            Map<Long, Long> out = new HashMap<>(adIds.size() * 2);
             try (PreparedStatement ps = con.prepareStatement(sql)) {
                 ps.setQueryTimeout(1);
-                ps.setLong(1, adId);
-                ps.setLong(2, start);
-                ps.setLong(3, end);
+                int idx = 1;
+                for (Long id : adIds) {
+                    ps.setLong(idx++, id);
+                }
+                ps.setLong(idx++, start);
+                ps.setLong(idx, end);
                 try (ResultSet rs = ps.executeQuery()) {
-                    return rs.next() ? rs.getBigDecimal(1) : BigDecimal.ZERO;
+                    while (rs.next()) {
+                        BigDecimal sum = rs.getBigDecimal(2);
+                        out.put(rs.getLong(1), toCents(sum == null ? BigDecimal.ZERO : sum));
+                    }
                 }
             }
+            return out;
         });
-        return toCents(sum == null ? BigDecimal.ZERO : sum);
+        return sums == null ? Map.of() : sums;
     }
 
     /**
      * 把广告「当天」的预算调整为新的日预算（管理端 {@code PUT /admin/ad/{id}} 修改 daily_budget 时调用）。
      *
-     * <p><b>为什么需要</b>：预热（{@code SET NX}）与 Lua 惰性播种都只在 key 缺失时使用传入的
+     * <p><b>为什么需要</b>：预热/冷启动播种只在 spent 缺失时使用传入的
      * {@code dailyBudget}；key 一旦存在，后续传入的新日预算会被完全忽略。结果是管理端改了预算
      * 当天不生效、次日新 key 播种才生效。这里显式重算一次当天 key。
      *

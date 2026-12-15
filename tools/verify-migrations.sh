@@ -133,6 +133,10 @@ UNION ALL
 SELECT 'audit_log 表', COUNT(*)
   FROM information_schema.TABLES
  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'audit_log'
+UNION ALL
+SELECT 'bid_event_outbox 表', COUNT(*)
+  FROM information_schema.TABLES
+ WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'bid_event_outbox'
 SQL
 )
 

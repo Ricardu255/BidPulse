@@ -6,6 +6,7 @@ import com.bidpulse.api.dto.AdQuery;
 import com.bidpulse.api.dto.AdUpsertRequest;
 import com.bidpulse.api.dto.TargetItem;
 import com.bidpulse.entity.Ad;
+import com.bidpulse.bid.AdCandidateCache;
 import com.bidpulse.infra.persistence.AdMapper;
 import com.bidpulse.infra.redis.BudgetService;
 import lombok.extern.slf4j.Slf4j;
@@ -24,8 +25,9 @@ import java.util.Map;
  * 广告管理端服务：服务 {@code /admin/ad} 这批 CRUD 接口。
  *
  * <p><b>与检索路径的关系</b>：这里只写 {@code ad} 与 {@code ad_target} 两张表，
- * 不触碰竞价链路。写完之后，下一次竞价检索自然就能命中新数据——
- * 因为检索是<b>直读 MySQL</b> 而非走内存索引，所以这里天然没有「索引更新延迟」的问题。
+ * 不触碰竞价链路。检索走 {@link AdCandidateCache} 读缓存，所以每个写方法在
+ * <b>事务 afterCommit</b> 全量失效缓存：提交前其它事务读不到未提交数据（不会污染缓存），
+ * 提交后失效保证下一个请求必然回源新数据。
  */
 @Slf4j
 @Service
@@ -38,10 +40,12 @@ public class AdAdminService {
 
     private final AdMapper adMapper;
     private final BudgetService budgetService;
+    private final AdCandidateCache candidateCache;
 
-    public AdAdminService(AdMapper adMapper, BudgetService budgetService) {
+    public AdAdminService(AdMapper adMapper, BudgetService budgetService, AdCandidateCache candidateCache) {
         this.adMapper = adMapper;
         this.budgetService = budgetService;
+        this.candidateCache = candidateCache;
     }
 
     /**
@@ -75,6 +79,7 @@ public class AdAdminService {
         adMapper.insertAd(ad);                                  // 自增主键回填到 ad.id
         adMapper.batchInsertTargets(ad.getId(), targets);
 
+        invalidateCacheAfterCommit();
         log.info("新建广告 id={} advertiserId={} 定向 {} 条",
                 ad.getId(), ad.getAdvertiserId(), targets.size());
         return ad.getId();
@@ -147,6 +152,7 @@ public class AdAdminService {
             syncBudgetAfterCommit(id, req.getDailyBudget());
         }
 
+        invalidateCacheAfterCommit();
         log.info("更新广告 id={} 是否重写定向={}", id, req.getTargets() != null);
     }
 
@@ -207,6 +213,7 @@ public class AdAdminService {
         mustGet(id);
         int targets = adMapper.deleteTargetsByAdId(id);
         adMapper.deleteAd(id);
+        invalidateCacheAfterCommit();
         log.info("删除广告 id={}，连带清理定向 {} 条", id, targets);
     }
 
@@ -230,6 +237,7 @@ public class AdAdminService {
         }
         Ad ad = mustGet(id);
         adMapper.updateStatus(id, status);
+        invalidateCacheAfterCommit();
         log.info("广告 id={} 状态 {} -> {}", id, ad.getStatus(), status);
     }
 
@@ -253,6 +261,25 @@ public class AdAdminService {
             throw BizException.badRequest("定向条件不合法：dimType 与 dimValue 不能为空");
         }
         return normalized;
+    }
+
+    /**
+     * 候选缓存全量失效，注册到事务 afterCommit：DB 回滚时绝不能留下「缓存已失效但 DB 未改」
+     * 的空窗——虽然失效只是多一次回源（无正确性风险），但与日预算同步保持同一纪律：
+     * 未提交的修改绝不外溢。无事务上下文时直接失效。
+     */
+    private void invalidateCacheAfterCommit() {
+        Runnable apply = candidateCache::invalidateAll;
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    apply.run();
+                }
+            });
+        } else {
+            apply.run();
+        }
     }
 
     /** 取广告，不存在直接抛 404，避免各处重复判空 */

@@ -14,7 +14,8 @@ import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.autoconfigure.kafka.KafkaProperties;
+import org.springframework.boot.kafka.autoconfigure.KafkaConfigBuilder;
+import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.kafka.core.KafkaTemplate;
 
@@ -59,7 +60,7 @@ class DltReplayAdminServiceTest {
                 + "\"advertiserId\":11,\"winBid\":1.50,\"payPrice\":1.01,"
                 + "\"fallback\":false,\"hasAd\":true,\"priceMode\":1}";
 
-        Map<String, Object> conf = new HashMap<>(kafkaProperties.buildConsumerProperties(null));
+        Map<String, Object> conf = new HashMap<>(KafkaConfigBuilder.of(kafkaProperties).consumer().build());
         conf.put(ConsumerConfig.GROUP_ID_CONFIG, "it-dlt-check-" + UUID.randomUUID());
         conf.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
         conf.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");

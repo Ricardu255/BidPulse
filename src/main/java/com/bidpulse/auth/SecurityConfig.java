@@ -2,10 +2,11 @@ package com.bidpulse.auth;
 
 import com.bidpulse.api.ApiResponse;
 import com.bidpulse.audit.AuditService;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -62,6 +63,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/bid").permitAll()
                         .requestMatchers(HttpMethod.POST, "/console-api/v1/auth/login").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/console-api/v1/auth/refresh").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/console-api/v1/auth/logout").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/info", "/error").permitAll()
 
                         .requestMatchers(HttpMethod.GET, "/console-api/v1/audit", "/console-api/v1/audit/**")
@@ -89,6 +92,21 @@ public class SecurityConfig {
     @Bean
     public UserDetailsService userDetailsService() {
         return new InMemoryUserDetailsManager();
+    }
+
+    /**
+     * 禁止 Boot 把 TokenAuthFilter 再自动注册成容器级 Servlet Filter。
+     *
+     * <p>它已经在 SecurityFilterChain 里以 {@code addFilterBefore} 精确排位；
+     * 若同时被自动注册，会先在安全链外执行一次并置位 OncePerRequestFilter 标记，
+     * 安全链内的那次执行被跳过；Spring Security 7 的 SecurityContextHolderFilter
+     * 随后用新的空上下文覆盖，导致合法 Bearer token 被当成匿名请求返回 401。
+     */
+    @Bean
+    public FilterRegistrationBean<TokenAuthFilter> tokenAuthFilterRegistration(TokenAuthFilter filter) {
+        FilterRegistrationBean<TokenAuthFilter> registration = new FilterRegistrationBean<>(filter);
+        registration.setEnabled(false);
+        return registration;
     }
 
     /** 被安全层拒绝的请求也写审计：403/401 同样需要回答“谁在什么时候尝试了什么”。 */

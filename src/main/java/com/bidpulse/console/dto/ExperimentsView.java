@@ -8,6 +8,5 @@ public record ExperimentsView(
         boolean fallbackForce,
         boolean frequencyEnabled,
         int frequencyMaxPerHour,
-        boolean detailSyncInsert,
         boolean consoleAllowWrite) {
 }

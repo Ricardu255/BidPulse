@@ -2,8 +2,7 @@ package com.bidpulse.infra.kafka;
 
 import com.bidpulse.event.BidEvent;
 import com.bidpulse.testsupport.BidPulseIntegrationTest;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -149,8 +148,7 @@ class BillingPayloadConflictTest {
         assertAmount("0.02", billingPrice(eventId));
     }
 
-    private ConsumerRecord<String, String> record(String eventId, String payPrice)
-            throws JsonProcessingException {
+    private ConsumerRecord<String, String> record(String eventId, String payPrice) {
         BidEvent event = BidEvent.builder()
                 .eventId(eventId)
                 .requestId("it-req-" + eventId)

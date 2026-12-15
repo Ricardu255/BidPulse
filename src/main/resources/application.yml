@@ -14,6 +14,11 @@ server:
 spring:
   application:
     name: bidpulse
+  jackson:
+    # Jackson 3 默认对缺失/null 的基本类型字段（long/boolean/int）直接报错；
+    # 保持与 Jackson 2 兼容：旧事件报文缺省字段按 0/false 处理（如 DLT 重放旧格式）。
+    deserialization:
+      fail-on-null-for-primitives: false
 
   # 定时任务线程池：默认只有 1 个线程。DLT 重放单轮最长运行 dlt-replay-max-duration-ms(10s)，
   # 预算对账要跑 DB 聚合，单线程会让它们互相排队（重放占着线程时清理/复位全部延后）。
@@ -150,6 +155,12 @@ bidpulse:
     # 返回全部几百行没有意义，只会放大排序/网络/对象映射开销；
     # 该值同时决定预算预热的最大规模。
     candidate-limit: 50
+    candidate-cache:
+      # 候选检索读缓存：定向签名 -> 候选列表。管理端写路径 afterCommit 全量失效；
+      # 耗尽状态不主动失效（正确性由 Redis Lua 保证），靠 TTL 过期收敛。
+      enabled: true
+      # TTL 基准 3s，按缓存键哈希确定性抖动到 100%~130%，防止同一时刻大面积过期
+      ttl-ms: 3000
   circuit-breaker:
     # 熔断实现：sentinel = 阿里 Sentinel「慢调用比例」熔断；local = 早期自写的连续失败计数实现。
     # 两者阈值口径不同（一个是慢调用比例，一个是连续失败次数），切换后不能直接比"谁先开闸"，
@@ -182,10 +193,17 @@ bidpulse:
     # Redis 读取失败后退避 30s，期间直接返回缓存，避免 Redis 故障时每个兜底请求白等 200ms 命令超时
     cache-ttl-ms: 5000
     retry-backoff-ms: 30000
-  detail:
-    # M7 测量专用：true 时退化成同步单条 INSERT（模拟 M1 基线写入路径），
-    # 用于产出「写吞吐由 A 提升至 B」的 A 值。正常压测与演示必须保持 false。
-    sync-insert: false
+  outbox:
+    # 竞价事件 Outbox：主链路只把事件写进 bid_event_outbox 表（µs 级 offer），
+    # 由中继任务异步发往 Kafka。Kafka 故障期间事件在表里堆积、恢复后续传，
+    # 「计费不丢账」从「fire-and-forget + 对账兜底」升级为「DB 至少一次 + 对账双保险」。
+    queue-cap: 20000
+    batch-size: 200
+    flush-ms: 200
+    # 中继轮询间隔（fixedDelay：上一轮发完才开始下一轮，天然不重叠）
+    relay-interval-ms: 500
+    # 单条事件发送确认超时；超时视为失败，行保留到下一轮重试
+    send-timeout-ms: 3000
   kafka:
     # 集成测试用独立的 bidpulse_it_* 前缀，避免消费 demo/生产主题；
     # 守卫见 IntegrationTestGuard。
@@ -274,12 +292,15 @@ bidpulse:
       query-timeout-seconds: ${BIDPULSE_CONSOLE_READ_QUERY_TIMEOUT_SECONDS:2}
 
   auth:
-    # 演示登录：密码只从环境变量注入，不写入仓库。
-    # 未配置密码时启动会生成一次性随机密码并打到日志，仅用于本地演示。
-    # 生产必须设置 BIDPULSE_AUTH_SECRET、BIDPULSE_DB_PASSWORD，以及这里配置的每个账号的密码；
+    # 控制台双令牌：access 15 分钟无状态验签；refresh 7 天、jti 存 Redis 白名单（可即时撤销）。
+    # 密码只从环境变量注入，不写入仓库；未配置密码时启动会生成一次性随机密码打到日志，仅本地演示。
+    # 生产必须注入 RSA 密钥对（openssl 生成，见 README）与各账号密码；
     # prod profile 下 ProductionConfigGuard 会在启动时校验，缺失直接失败。
-    token-ttl-seconds: 28800
-    secret: ${BIDPULSE_AUTH_SECRET:}
+    access-token-ttl-seconds: 900
+    refresh-token-ttl-seconds: 604800
+    # PKCS#8 私钥 / X.509 公钥的 PEM 文本；留空则启动生成一次性密钥（重启后所有会话失效）
+    rsa-private-key-pem: ${BIDPULSE_AUTH_RSA_PRIVATE_KEY:}
+    rsa-public-key-pem: ${BIDPULSE_AUTH_RSA_PUBLIC_KEY:}
     users:
       admin:
         password: ${BIDPULSE_ADMIN_PASSWORD:}

@@ -31,12 +31,14 @@ class AdAdminServiceTest {
     private AdMapper adMapper;
     @Mock
     private BudgetService budgetService;
+    @Mock
+    private com.bidpulse.bid.AdCandidateCache candidateCache;
 
     private AdAdminService service;
 
     @BeforeEach
     void setUp() {
-        service = new AdAdminService(adMapper, budgetService);
+        service = new AdAdminService(adMapper, budgetService, candidateCache);
     }
 
     @Test
