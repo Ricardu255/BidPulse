@@ -16,8 +16,8 @@ import java.util.List;
 /**
  * 预算 key 定时清理（保留最近 N 天，清理更早的日期分桶 key）。
  *
- * <p><b>为什么还需要它</b>：播种时已经带上 TTL（预热用 {@code SET NX + EX}，
- * Lua 惰性播种同样 {@code SET ... EX}），这里做的是<b>主动扫尾</b>：
+ * <p><b>为什么还需要它</b>：播种时已经带上 TTL（预热与 Lua 冷启动播种均用 {@code SET ... EX}），
+ * 这里做的是<b>主动扫尾</b>：
  * 清理历史遗留的无 TTL key、或绕过 TTL 的异常写入。
  * Redis 配置为 noeviction，内存打满后写命令被拒 → 预算扣减失败（可用性事故）。
  *

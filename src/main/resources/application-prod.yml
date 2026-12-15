@@ -1,5 +1,6 @@
 # 生产 profile：只放「安全默认值」，不放任何真实凭据。
-# 启动前必须显式提供 BIDPULSE_AUTH_SECRET、BIDPULSE_DB_PASSWORD 与各账号密码，
+# 启动前必须显式提供 BIDPULSE_AUTH_RSA_PRIVATE_KEY、BIDPULSE_AUTH_RSA_PUBLIC_KEY、
+# BIDPULSE_DB_PASSWORD 与各账号密码，
 # 缺失时 ProductionConfigGuard 会让应用启动失败。
 management:
   endpoint:

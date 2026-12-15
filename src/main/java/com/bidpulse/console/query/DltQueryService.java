@@ -2,11 +2,11 @@ package com.bidpulse.console.query;
 
 import com.bidpulse.config.BidPulseProperties;
 import com.bidpulse.console.dto.DltMessageView;
+import com.bidpulse.infra.kafka.DltConsumerFactory;
 import com.bidpulse.job.DltReplayJob;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.admin.AdminClient;
-import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -14,7 +14,6 @@ import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.Header;
-import org.springframework.boot.autoconfigure.kafka.KafkaProperties;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -48,7 +47,7 @@ public class DltQueryService {
     private static final long BROWSE_BUDGET_MS = 2500;
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
-    private final KafkaProperties kafkaProperties;
+    private final DltConsumerFactory consumerFactory;
     private final BidPulseProperties props;
     private final AdminClient admin;
 
@@ -56,14 +55,9 @@ public class DltQueryService {
         int cap = Math.max(1, Math.min(limit, MAX_LIMIT));
         String topic = props.getKafka().getDltTopic();
 
-        Map<String, Object> conf = new HashMap<>(kafkaProperties.buildConsumerProperties(null));
         // assign 模式下不会用 group 提交位点，但 Kafka 仍要求一个 group.id
-        conf.put(ConsumerConfig.GROUP_ID_CONFIG, "console-dlt-browser");
-        conf.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
-        conf.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
-        conf.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, Math.min(200, cap * 4));
-
-        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(conf)) {
+        try (KafkaConsumer<String, String> consumer = consumerFactory.create(
+                "console-dlt-browser", "earliest", Math.min(200, cap * 4))) {
             List<PartitionInfo> infos = consumer.partitionsFor(topic);
             if (infos == null || infos.isEmpty()) {
                 return List.of();

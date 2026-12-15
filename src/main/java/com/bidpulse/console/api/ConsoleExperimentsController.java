@@ -59,7 +59,6 @@ public class ConsoleExperimentsController {
                 props.getFallback().isForce(),
                 props.getFrequency().isEnabled(),
                 props.getFrequency().getMaxPerHour(),
-                props.getDetail().isSyncInsert(),
                 props.getConsole().isAllowWrite());
     }
 

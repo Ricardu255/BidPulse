@@ -60,11 +60,14 @@ BidPulse 是一个 **RTB（Real-Time Bidding，实时竞价）广告投放引擎
 - **实时频次控制**：请求可携带可选 `userId`，按「用户 × 广告 × 自然小时」限频（默认 3 次/小时）；频次校验与预算扣减合并在同一个 Lua 内一次原子裁决，超限只跳过候选，不扣预算、不计数、不误标耗尽；匿名流量整段短路，不增加 Redis 操作。
 - **二价（Vickrey）计费**：成交价 = `min(胜出价, 次高价 + 最小加价)`；预算不足的候选自动 fall-through。
 - **超时 + 分层熔断 + 兜底**：总预算 1000ms；DB 超时下沉到 `MAX_EXECUTION_TIME(800)` + MyBatis timeout；Redis 用 Lettuce 200ms；DB / Redis 各自独立熔断；任何失败收敛到兜底广告，绝不返回空。
+- **计费事件 Outbox 化**：主链路只把事件 µs 级写入内存缓冲（队列满同步兜底 INSERT），后台批量落 `bid_event_outbox` 表，中继任务同步发送 Kafka、broker 确认后才删除——Kafka 故障期间事件只在本表堆积、恢复后续传，「计费不丢账」从 fire-and-forget 升级为 DB 至少一次 + 对账双保险；
+- **候选检索读缓存**：定向签名 → 候选列表的 Caffeine 缓存，TTL 按键哈希确定性抖动（100%~130%）防雪崩，single-flight 防击穿（锁 finally 释放），管理端写路径在事务 afterCommit 全量失效；耗尽状态靠 TTL 收敛（正确性由 Redis Lua 保证）；
 - **Kafka 旁路不可丢**：`acks=all` + 幂等生产者 + 手动 ack；三消费组共用 `processed_event` 幂等去重，并用 SHA-256 载荷指纹区分「正常重投」与「同一 eventId 的恶意/错误改写」——同载荷跳过，不同载荷直接进 DLT，绝不覆盖已有账单；失败按 1s→2s→4s→8s→16s 指数退避（约 31s）后进入 `bid_event.DLT`；DLT 消息由定时任务限量重放回主主题（带重放次数头，超过上限留待人工）。
 - **可丢明细异步落库**：竞价明细走本地有界队列，500 条或 200ms 批量刷盘，队列满直接丢，绝不阻塞主链路。
 - **预算生命周期完整**：检索阶段预热 key、Lua 惰性播种、日预算复位、管理端改预算当天同步 Redis、历史 key 定时清理。
 - **可观测**：Actuator 健康检查、Metrics、Prometheus；消费组 lag 查询接口。
 - **决策轨迹可回看**：控制台发起的竞价会记录候选裁决（成交 / 余额不足 / 频次超限 / 需播种 / Redis 异常）、兜底原因与耗时分解，随明细异步落 `bid_log.trace_json`；外部 `/bid` 不采集，热路径零额外开销。
+- **控制台双令牌认证**：RS256 签名的 access（15 分钟无状态验签）+ refresh（7 天，jti 存 Redis 白名单可即时撤销，轮转单次有效）；白名单写入失败登录 fail-closed、刷新校验 fail-closed，绝不放行不可撤销的会话；注销撤销 refresh，access 靠短有效期自然过期；
 - **运维写幂等 + 前端 latest-wins**：DLT 重放、对账、暂停/恢复消费支持 `Idempotency-Key`（Redis `SET NX PX`，10 分钟窗口，重复 409）；控制台轮询改为不重叠 + 请求序号最新优先，超时未更新时明确标记「数据可能已过期」。
 - **演示控制台（前后端分离）**：独立 `console-ui/`（Vue 3 + Vite + Element Plus），通过 `/console-api/v1` 展示概览、竞价结果、广告投放、预算/频次状态、Kafka/DLT/对账、数据浏览与运行时开关；后端不渲染页面。
 - **工程纪律可执行**：ArchUnit 固化分层边界（热路径不依赖控制台、controller 不碰 SQL、DTO 不依赖服务层）；迁移命名 / `schema_migration` 记录 / README / baseline 种子由约定测试校验；生产代码禁止 `System.out` / `printStackTrace`；Maven Enforcer 校验 JDK 17+ / Maven 3.8+，`.gitattributes` 统一 LF。
@@ -75,12 +78,13 @@ BidPulse 是一个 **RTB（Real-Time Bidding，实时竞价）广告投放引擎
 
 | 分类 | 选型 | 用途 |
 |---|---|---|
-| 语言 / 框架 | Java 17 · Spring Boot 3.2.5 | Web、配置、调度、事务 |
+| 语言 / 框架 | Java 17 · Spring Boot 4.2.0 | Web、配置、调度、事务 |
 | 数据库 | MySQL 8.0 | 广告、定向、竞价明细、计费事件、聚合表 |
-| 持久层 | MyBatis 3.0.3 | 手写 SQL，精确控制执行计划 |
+| 持久层 | MyBatis 4.1.0（mybatis-spring-boot-starter） | 手写 SQL，精确控制执行计划 |
 | 缓存 | Redis 7 + Lettuce（commons-pool2） | 预算余额、Lua 原子扣减、兜底广告 |
 | 消息 | Kafka 3.7 单节点 KRaft | 计费事件旁路、三个消费组、死信主题 |
 | 熔断 | Sentinel 1.8.6（`sentinel-core`） | 慢调用比例熔断，可切回本地实现做 A/B |
+| 本地缓存 | Caffeine | 候选检索读缓存（TTL 抖动 + single-flight） |
 | 可观测 | Actuator + Micrometer + Prometheus | 健康检查与指标出口 |
 | 演示控制台 | Vue 3 · Vite · TypeScript · Element Plus | 前后端分离的演示 UI（`console-ui/`） |
 
@@ -109,8 +113,8 @@ BidPulse 是一个 **RTB（Real-Time Bidding，实时竞价）广告投放引擎
                                │
                ┌───────────────┴────────────────┐
                ▼                                ▼
-   Kafka bid_event（旁路，不可丢）       BidDetailBuffer（本地队列，可丢）
-   acks=all + 幂等 + max.block.ms=100    容量 1 万，500 条或 200ms 批量刷盘
+   bid_event_outbox 表 → 中继 → Kafka      BidDetailBuffer（本地队列，可丢）
+   （DB 至少一次，确认后才删行）            容量 1 万，500 条或 200ms 批量刷盘
                │                                │
    ┌───────────┼────────────┐                   ▼
    ▼           ▼            ▼                 bid_log
@@ -128,7 +132,7 @@ hourly      event
 
 | 数据 | 通道 | 可靠性 | 说明 |
 |---|---|---|---|
-| `billing_event` 计费事实 | Kafka 旁路 | **不可丢**：至少一次 + 幂等去重 + 死信 | 涉及金钱，失败重试后进 DLT，绝不静默跳过 |
+| `billing_event` 计费事实 | Outbox 表 → Kafka | **不可丢**：DB 至少一次 + 幂等去重 + 死信 | 涉及金钱；Kafka 故障事件只堆积在 outbox 表，绝不静默跳过 |
 | `bid_log` 竞价明细 | 本地有界队列 | **可丢、可采样** | 队列满直接丢弃，绝不阻塞主链路 |
 | `bid_stat_hourly` / `ad_freq` | Kafka 旁路 | 可从事件重放 | 小时聚合、离线频次报表（实时拦截由 Redis 承担） |
 | 频次计数 `freq:u:*` | Redis | **可丢**：TTL 到期或 Redis 重启后计数清零 | 实时频控，只影响「是否继续投放」，不影响已发生的账 |
@@ -162,7 +166,7 @@ docker exec -i bidpulse-mysql mysql -uroot bidpulse < sql/all-schema.sql
 docker exec -i bidpulse-mysql mysql -uroot bidpulse < sql/seed-demo.sql
 ```
 
-- `all-schema.sql`：一次建好 8 张业务表 + `schema_migration` 记录表。脚本以 `DROP TABLE` 开头，**重跑会清空数据**，只用于全新库初始化/重置。
+- `all-schema.sql`：一次建好 9 张业务表 + `schema_migration` 记录表。脚本以 `DROP TABLE` 开头，**重跑会清空数据**，只用于全新库初始化/重置。
 - `seed-demo.sql`：200 条广告 + 800 条定向条件，覆盖全部 **105 种「地域 × 年龄 × 性别」检索组合**（年龄 7 桶、性别含 `unknown`），保证任意请求都能命中候选，不会出现空广告。
 - 重复灌数前先执行：`TRUNCATE ad_target; TRUNCATE ad;`。
 - **存量库升级不要重跑 `all-schema.sql`**：按 `sql/migrations/` 下的版本顺序执行，规则见 [`sql/migrations/README.md`](sql/migrations/README.md)。
@@ -205,17 +209,21 @@ npm run dev
 
 打开 <http://localhost:5173/>。
 
-控制台登录使用 Bearer token，角色分 VIEWER / OPERATOR / ADMIN。密码只从环境变量注入，不写入仓库：
+控制台登录使用双令牌：access（15 分钟）随请求携带，refresh（7 天）用于轮转；角色分 VIEWER / OPERATOR / ADMIN。密码与 RSA 密钥对（PKCS#8 私钥 / X.509 公钥 PEM）只从环境变量注入，不写入仓库：
 
 ```bash
-BIDPULSE_AUTH_SECRET='<至少 32 字节的随机串>' \
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out rsa-private.pem
+openssl pkey -in rsa-private.pem -pubout -out rsa-public.pem
+
+BIDPULSE_AUTH_RSA_PRIVATE_KEY="$(cat ./rsa-private.pem)" \
+BIDPULSE_AUTH_RSA_PUBLIC_KEY="$(cat ./rsa-public.pem)" \
 BIDPULSE_ADMIN_PASSWORD='<管理员密码>' \
 BIDPULSE_OPERATOR_PASSWORD='<操作员密码>' \
 BIDPULSE_VIEWER_PASSWORD='<只读密码>' \
 mvn spring-boot:run
 ```
 
-未配置密码时，启动日志会生成一次性随机密码（仅本地演示）。登录接口为 `POST /console-api/v1/auth/login`，之后请求带 `Authorization: Bearer <token>`。存量库用 `sql/migrations/20261105_06_audit_log.sql` 补建 `audit_log`；缺失时审计只打应用日志，不影响业务。
+本地演示可留空 RSA 密钥对与密码：启动日志会生成一次性 RSA 密钥与随机密码；`prod` profile 必须显式注入持久化密钥对与全部账号密码。登录接口为 `POST /console-api/v1/auth/login`，之后请求带 `Authorization: Bearer <accessToken>`；过期由前端用 `POST /console-api/v1/auth/refresh` 轮转，`/auth/logout` 撤销 refresh 白名单。存量库用 `sql/migrations/20261105_06_audit_log.sql` 补建 `audit_log`；缺失时审计只打应用日志，不影响业务。
 
 单 jar 演示时把前端产物构建到后端静态目录：
 
@@ -234,8 +242,9 @@ bidpulse:
     allow-write: true
     allowed-origins: "http://localhost:5173"
   auth:
-    token-ttl-seconds: 28800
-    # 密码只从环境变量注入
+    access-token-ttl-seconds: 900
+    refresh-token-ttl-seconds: 604800
+    # 密码与 RSA 密钥对只从环境变量注入
     users:
       admin:    { password: ${BIDPULSE_ADMIN_PASSWORD:},    role: ADMIN }
       operator: { password: ${BIDPULSE_OPERATOR_PASSWORD:}, role: OPERATOR }
@@ -294,7 +303,9 @@ VIEWER 只读；OPERATOR 可执行控制台写操作；ADMIN 额外可写 `/admi
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/console-api/v1/auth/login` | 用户名/密码换 token |
+| POST | `/console-api/v1/auth/login` | 用户名/密码换双令牌（access + refresh） |
+| POST | `/console-api/v1/auth/refresh` | refresh 轮转出新令牌对（旧 refresh 立即作废） |
+| POST | `/console-api/v1/auth/logout` | 撤销 refresh 白名单（幂等） |
 | GET | `/console-api/v1/auth/me` | 当前用户与角色 |
 | GET | `/console-api/v1/audit` | 审计日志（仅 ADMIN） |
 |---|---|---|
@@ -362,15 +373,19 @@ VIEWER 只读；OPERATOR 可执行控制台写操作；ADMIN 额外可写 `/admi
 
 `bidpulse.fallback.enabled=false` 仅用于 A/B 对照（复现「没有兜底机制的旧实现」）；`bidpulse.fallback.force=true` 可模拟依赖全面故障。
 
-### 5. Kafka 旁路：至少一次 + 幂等 + 死信
+### 5. 计费事件 Outbox：先落库后投递 + 幂等 + 死信
 
-- 生产者：`acks=all` + 幂等 + `max.block.ms=100`（broker 不可达时最多阻塞 100ms，绝不拖住 `/bid`）；
+- 生产链路：`/bid` 只做 µs 级 `offer()`（队列满同步兜底 INSERT，丢账不可接受而慢一拍可以）→ 缓冲攒批写 `bid_event_outbox`（`uk_event_id` 幂等）→ 中继任务每 500ms 按 id 升序取一批、并发异步派发并等待各自确认（确认超时 `bidpulse.outbox.send-timeout-ms`）→ 只对 broker 确认成功的行执行 DELETE；崩溃窗口内的重投由消费端 `processed_event` 幂等吸收；
+- 堆积可观测：gauge `bidpulse.outbox.backlog` 持续增长说明 Kafka 链路故障；
+- Kafka 生产者：`acks=all` + 幂等 + `max.block.ms=3000`；
+
+- 生产者：`acks=all` + 幂等 + `max.block.ms=3000`（`/bid` 已走 Outbox 不直接发 Kafka；3s 为后台中继与 DLT 重放的冷启动元数据拉取留出余量）；
 - 消费模板：`解析 → 计算规范化载荷指纹 → INSERT IGNORE processed_event(event_id, grp, payload_hash) → 业务写 → 事务提交后 ack`；
 - **重复 vs 冲突**：指纹相同 = 正常重复投递，跳过并 ack；指纹不同 = 同一 `eventId` 对应了不同业务载荷，抛 `BidEventPayloadConflictException` 转 DLT。`billing_event` 自己也保存 `payload_hash`，即使 `processed_event` 过保留期被清理，迟到的重放也只能命中同一行，不能改写金额；
 - 指纹编码固定字段顺序、字符串带长度前缀、`BigDecimal` 先 `stripTrailingZeros`，因此 `0.0200` 与 `0.02` 不会被误判为冲突；改变字段集合必须升级编码版本；
 - 错误处理：可重试故障按 1s→2s→4s→8s→16s 指数退避（总窗口约 31s）后投递 `bid_event.DLT`；报文无法解析 / 缺少 `eventId` / 载荷冲突直接进 DLT；
 - DLT 重放：默认每 5 分钟拉取一批（单轮上限 1000 条 / 10s），可解析且未超过重放上限的消息同步投回主主题并写入 `x-replay-count` 头；发不出去就不提交位点，下一轮重试；不可解析 / 超限消息跳过并保留在 DLT 待人工处理；
-- 旁路可观测：发送失败计数 `bidpulse.kafka.publish.failures`（fire-and-forget 不抛异常，但失败量在 Prometheus 可见）；DLT 重放计数 `bidpulse.kafka.dlt.replay`；三组消费 lag 可在控制台「Kafka」页查看；
+- 旁路可观测：中继发送失败计数 `bidpulse.kafka.publish.failures`（失败行保留重试，失败量在 Prometheus 可见）；DLT 重放计数 `bidpulse.kafka.dlt.replay`；三组消费 lag 可在控制台「Kafka」页查看；
 - 消费组：`hourly-preagg`（小时聚合）、`billing-recon`（计费流水）、`freq-antifraud`（频次反作弊）；
 - 去重表按保留期（默认 8 天，须不短于 Kafka `retention.ms`）每日分批清理。
 
@@ -469,7 +484,13 @@ VIEWER 只读；OPERATOR 可执行控制台写操作；ADMIN 额外可写 `/admi
 | `bidpulse.fallback.force` | `false` | 强制兜底，模拟依赖全面故障 |
 | `bidpulse.fallback.cache-ttl-ms` | `5000` | 兜底广告本地缓存时长 |
 | `bidpulse.fallback.retry-backoff-ms` | `30000` | Redis 读取失败后的退避时长 |
-| `bidpulse.detail.sync-insert` | `false` | 测量专用：同步单条写 `bid_log`（M1 基线） |
+| `bidpulse.outbox.queue-cap` | `20000` | 事件缓冲队列容量（满则同步兜底 INSERT） |
+| `bidpulse.outbox.batch-size` | `200` | outbox 落库攒批条数（也是中继单轮取行上限） |
+| `bidpulse.outbox.flush-ms` | `200` | outbox 落库最长等待 |
+| `bidpulse.outbox.relay-interval-ms` | `500` | 中继轮询间隔（fixedDelay，天然不重叠） |
+| `bidpulse.outbox.send-timeout-ms` | `3000` | 单条事件发送确认超时 |
+| `bidpulse.bid.candidate-cache.enabled` | `true` | 候选检索读缓存（`false` 为 M1 基线 A/B） |
+| `bidpulse.bid.candidate-cache.ttl-ms` | `3000` | 缓存 TTL 基准（按键哈希抖动 100%~130%） |
 | `bidpulse.kafka.topic` | `bid_event` | 竞价事件主题 |
 | `bidpulse.kafka.dlt-topic` | `bid_event.DLT` | 死信主题 |
 | `bidpulse.kafka.partitions` | `3` | 主题分区数 |
@@ -509,7 +530,7 @@ VIEWER 只读；OPERATOR 可执行控制台写操作；ADMIN 额外可写 `/admi
 | `BIDPULSE_KAFKA_BOOTSTRAP` | `127.0.0.1:9092` | Kafka broker |
 | `BIDPULSE_KAFKA_TOPIC` / `BIDPULSE_KAFKA_DLT_TOPIC` | `bid_event` / `bid_event.DLT` | 集成测试用 `bidpulse_it_*` |
 | `BIDPULSE_KAFKA_REPLICAS` | `1` | 主题副本数；设为 3 时自动加 `min.insync.replicas=2` |
-| `BIDPULSE_AUTH_SECRET` | 空 | 生产必填 |
+| `BIDPULSE_AUTH_RSA_PRIVATE_KEY` / `BIDPULSE_AUTH_RSA_PUBLIC_KEY` | 空 | RS256 签名密钥对（PKCS#8 私钥 / X.509 公钥 PEM），必须同时提供；`prod` 必填，留空时启动生成一次性密钥 |
 | `BIDPULSE_ADMIN_PASSWORD` 等 | 空 | 生产需为所有已配置账号设置密码（默认 admin/operator/viewer） |
 | `BIDPULSE_HEALTH_DETAILS` | `when-authorized` | 本地排障可临时设 `always` |
 | `BIDPULSE_CONSOLE_READ_MAX_POOL_SIZE` / `MIN_IDLE` / `CONNECT_TIMEOUT_MS` / `QUERY_TIMEOUT_SECONDS` | `4` / `1` / `3000` / `2` | 控制台只读池容量与超时 |
@@ -518,7 +539,7 @@ VIEWER 只读；OPERATOR 可执行控制台写操作；ADMIN 额外可写 `/admi
 - `.env.example` 是模板；**Spring Boot 不会自动读取 `.env`**，需要 `export`、`docker --env-file` 或 systemd `EnvironmentFile`。
 - `application.yml` 中的密码/密钥一律写成 `${ENV_VAR:}`，不写默认明文；`.env`、`*.key`、`*.pem`、`application-local.yml` 已加入 `.gitignore`，CI 用 `tools/check-secrets.sh` 扫描高置信度泄露。
 - `BidPulseProperties` 开启了 `@Validated` + Bean Validation：金额、比例、cron 表达式、Kafka 主题名、角色等在**启动时**校验，配置写错直接失败，不会等到运行期才炸。
-- `prod` profile 额外由 `ProductionConfigGuard` 兜底：缺少 `BIDPULSE_AUTH_SECRET`、数据库密码或**任一已配置账号**的密码时拒绝启动（默认配置含 admin/operator/viewer 三个账号）；`application-prod.yml` 只暴露 `health,info`。
+- `prod` profile 额外由 `ProductionConfigGuard` 兜底：缺少 `BIDPULSE_AUTH_RSA_PRIVATE_KEY`、`BIDPULSE_AUTH_RSA_PUBLIC_KEY`、数据库密码或**任一已配置账号**的密码时拒绝启动（默认配置含 admin/operator/viewer 三个账号）；`application-prod.yml` 只暴露 `health,info`。
 
 ---
 
@@ -529,7 +550,7 @@ src/main/java/com/bidpulse
 ├─ api/                 HTTP 边界：controller、dto、统一响应与异常
 ├─ bid/                 竞价领域：BidService、BidTraceBuilder、PricingPolicy、FallbackAdProvider、TargetingResolver
 ├─ admin/               管理端服务
-├─ auth/                登录、Bearer token、角色与安全过滤链
+├─ auth/                双令牌（RS256）登录、刷新白名单、角色与安全过滤链
 ├─ audit/               审计：写操作、登录与被拒绝的 401/403
 ├─ console/             控制台 BFF：api / command（含 IdempotencyService）/ query（含轨迹回看、数据浏览）/ dto / config
 ├─ event/               Kafka 事件契约（BidEvent）
@@ -699,15 +720,15 @@ python tools/bench_fallback.py --port 8081 --n 2000 --mode nocand --tag "S2-候�
 |---|---|
 | `--bidpulse.fallback.enabled=false` | 关闭兜底，返回空广告，测量改造前空广告率 |
 | `--bidpulse.fallback.force=true` | 强制走兜底，模拟依赖全面故障 |
-| `--bidpulse.detail.sync-insert=true` | `bid_log` 退化为同步单条写（M1 基线） |
 | `--bidpulse.circuit-breaker.impl=local` | 切回自写熔断器做对照 |
+| `--bidpulse.bid.candidate-cache.enabled=false` | 关闭候选缓存，直读 MySQL（M1 检索基线） |
 | `--spring.data.redis.port=6399` | 模拟 Redis 不可达 |
 
 ---
 
 ## 十一、数据库与升级
 
-8 张业务表 + 1 张迁移记录表：`ad`、`ad_target`、`bid_log`、`billing_event`、`bid_stat_hourly`、`processed_event`、`ad_freq`、`audit_log`、`schema_migration`。
+9 张业务表 + 1 张迁移记录表：`ad`、`ad_target`、`bid_log`、`bid_event_outbox`、`billing_event`、`bid_stat_hourly`、`processed_event`、`ad_freq`、`audit_log`、`schema_migration`。
 详细字段、索引与设计取舍见 `sql/all-schema.sql` 的建表注释。
 
 > `all-schema.sql` 含 `DROP TABLE`，**只能用于全新库初始化/重置**。
@@ -726,6 +747,8 @@ python tools/bench_fallback.py --port 8081 --n 2000 --mode nocand --tag "S2-候�
 - **单实例假设**：本地熔断器、预算预热缓存均为实例级；多实例部署需改为共享状态（如 Redis / Sentinel 集群规则）。
 - **单节点 Kafka**：demo 使用 RF=1；生产设 `BIDPULSE_KAFKA_REPLICAS=3`（默认 1），启动建主题时会自动设置 `min.insync.replicas=2`，让 `acks=all` 具备多副本防丢语义。`acks=all` 与幂等生产者由 `application.yml` 固定，并由 `KafkaProducerSemanticsTest` 锁定，防止被顺手改回 1。
 - **频次维度简化**：实时频次控制覆盖「用户 × 广告 × 自然小时」，但 `userId` 由调用方传入，匿名流量不控频；固定窗口在整点边界存在突刺；被限频候选仍参与二价估价。`freq-antifraud` 消费组在 MySQL 的 `ad_freq` 表按 `ad_id` 累加的是离线触达报表，不承担实时拦截。
+- **Outbox 中继是单实例假设**：轮询 → 发送 → 删除不是原子操作，多实例并发会重复发送（消费端幂等仍兜得住，但浪费）；真要多实例需 `FOR UPDATE SKIP LOCKED` + 每行独立事务。堆积分区键仍保证「同广告同分区有序」。
+- **候选缓存有 TTL 陈旧窗口**（默认约 3s）：耗尽状态不主动失效（正确性由 Redis Lua 保证，缓存只影响检索效率）；管理端写路径 afterCommit 失效后立刻可见新数据。
 - **死信有限自动重放**：`bid_event.DLT` 由定时任务每 5 分钟限量重放（可解析且未超过 3 次的消息），报文非法或超限的消息保留在 DLT 等人工处理；重放依靠 `processed_event` 幂等，不会重复计费。
 - **去重表清理是安全网**：极高事件量下应改为按时间分区 / `DROP PARTITION`，逐行删除只适合本项目的数据规模。
 - **金额取整**：成交价向下取整到分（对广告主不超额收费），与 Redis 实扣和账单口径一致。
@@ -735,7 +758,8 @@ python tools/bench_fallback.py --port 8081 --n 2000 --mode nocand --tag "S2-候�
 
 | 维度 | 当前 demo | 生产化要做的事 | 为什么现在不做 |
 |---|---|---|---|
-| 部署 | 单实例 Spring Boot 进程 | 多实例 + 负载均衡；定时任务加分布式锁/leader election；本地缓存/队列改成共享或可失效 | 会牵动调度、缓存、熔断和明细队列，改一半比不改更难讲 |
+| 部署 | 单实例 Spring Boot 进程 | 多实例 + 负载均衡；定时任务加分布式锁/leader election；本地缓存/队列改成共享或可失效；Outbox 中继需 SKIP LOCKED | 会牵动调度、缓存、熔断和明细队列，改一半比不改更难讲 |
+| 认证 | 双令牌 + Redis 白名单（本地账号） | 企业 SSO/MFA、审计保留策略、密钥轮转 | demo 的账号体系与生产 IdP 对接成本高，边界已在 §十二 声明 |
 | Kafka | 单 Broker，RF=1 | 至少 3 Broker，RF=3，`min.insync.replicas=2`，`acks=all` | 本地起多 Broker 吃内存；代码层看不出收益 |
 | Redis | `--save ""`、`--appendonly no` | AOF/RDB + 主从/Sentinel；Cluster 需处理 hash tag | 关持久化是为了演示“key 丢失 → 按账单冷启动重建”，也避免压测磁盘抖动 |
 

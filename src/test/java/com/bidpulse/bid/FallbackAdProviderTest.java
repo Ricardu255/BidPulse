@@ -1,6 +1,6 @@
 package com.bidpulse.bid;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.bidpulse.config.BidPulseProperties;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

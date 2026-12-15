@@ -2,31 +2,37 @@ package com.bidpulse.auth;
 
 import com.bidpulse.api.BizException;
 import com.bidpulse.config.BidPulseProperties;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.security.GeneralSecurityException;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
-import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
- * 无状态 Bearer token 认证。
+ * 控制台双令牌认证（RS256 + 刷新令牌白名单）。
  *
- * <p>用户名/密码只在登录时校验一次；之后请求携带 HMAC-SHA256 签名的 token，
- * 服务端不存 session。token 载荷包含用户名、角色和过期时间，签名覆盖全部字段，
- * 因此客户端无法把 VIEWER 改成 ADMIN。
+ * <p><b>双令牌设计</b>（吸收自 zhiguang 的认证系统）：
+ * <ul>
+ *   <li><b>access（15 分钟）</b>：RS256 签名的 JWT 形态 token，无状态验签——
+ *       请求路径不碰存储；短有效期兜住泄露窗口；</li>
+ *   <li><b>refresh（7 天）</b>：同样 RS256 签名，但 {@code jti} 必须命中 Redis 白名单
+ *       （{@link RefreshTokenStore}）才能换新——撤销 = 一次 DEL，即时生效；</li>
+ *   <li><b>轮转</b>：每次刷新作废旧 jti、签发新对——refresh 单次有效，
+ *       被偷的 refresh 在合法用户下次刷新时必然失效。</li>
+ * </ul>
+ *
+ * <p><b>签名</b>：JDK {@code SHA256withRSA}，常量时间比较（{@link MessageDigest#isEqual}）；
+ * token 是标准三段式 {@code base64url(header).base64url(payload).base64url(sig)}，
+ * 载荷 {@code sub/role/typ/jti/exp/iat}，验签覆盖全部字段，客户端无法把 VIEWER 改成 ADMIN。
+ *
+ * <p><b>失败语义</b>：刷新白名单校验 fail-closed（Redis 故障时拒绝刷新而不是放行）；
+ * 登录白名单写入失败按 503 处理——发一张不可撤销的 7 天门票比「暂不可登录」更危险。
  *
  * <p><b>密码来源</b>：{@code application.yml} 只声明账号和角色，密码通过
  * {@code BIDPULSE_*_PASSWORD} 环境变量注入；未配置时本地启动生成一次性随机密码并提示到日志。
@@ -37,26 +43,30 @@ import java.util.Optional;
 public class AuthService {
 
     private static final SecureRandom RANDOM = new SecureRandom();
-    private static final String HMAC_ALGORITHM = "HmacSHA256";
     private static final char[] PASSWORD_ALPHABET =
             "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789".toCharArray();
+    private static final String TYPE_ACCESS = "access";
+    private static final String TYPE_REFRESH = "refresh";
 
     /** 未知用户也走一次 BCrypt，避免通过响应时间枚举用户名 */
     private final String dummyHash;
 
     private final Map<String, Account> accounts;
-    private final byte[] secret;
-    private final long ttlSeconds;
+    private final Duration accessTtl;
+    private final Duration refreshTtl;
+    private final RefreshTokenStore refreshTokenStore;
     private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
-    private final ObjectMapper objectMapper;
+    private final Rs256TokenCodec tokenCodec;
 
-    public AuthService(BidPulseProperties props, ObjectMapper objectMapper) {
-        this.objectMapper = objectMapper;
+    public AuthService(BidPulseProperties props, Rs256TokenCodec tokenCodec,
+                       RefreshTokenStore refreshTokenStore) {
+        this.tokenCodec = tokenCodec;
+        this.refreshTokenStore = refreshTokenStore;
         this.dummyHash = encoder.encode("not-a-real-password");
 
         BidPulseProperties.Auth cfg = props.getAuth();
-        this.ttlSeconds = Math.max(60, cfg.getTokenTtlSeconds());
-        this.secret = resolveSecret(cfg.getSecret());
+        this.accessTtl = Duration.ofSeconds(Math.max(60, cfg.getAccessTokenTtlSeconds()));
+        this.refreshTtl = Duration.ofSeconds(Math.max(120, cfg.getRefreshTokenTtlSeconds()));
         this.accounts = buildAccounts(cfg.getUsers());
 
         if (accounts.isEmpty()) {
@@ -64,7 +74,7 @@ public class AuthService {
         }
     }
 
-    /** 登录成功返回 token；用户名不存在或密码错误统一返回 401，不区分具体原因。 */
+    /** 登录成功返回双令牌；用户名不存在或密码错误统一返回 401，不区分具体原因。 */
     public LoginResult login(String username, String rawPassword) {
         String name = username == null ? "" : username.trim();
         Account account = accounts.get(name);
@@ -73,43 +83,72 @@ public class AuthService {
         if (account == null || !matched) {
             throw BizException.unauthorized("用户名或密码错误");
         }
-
-        long expiresAt = Instant.now().getEpochSecond() + ttlSeconds;
-        String token = issue(name, account.role(), expiresAt);
-        return new LoginResult(token, name, account.role().name(),
-                Instant.ofEpochSecond(expiresAt).toString());
+        return issuePair(name, account.role());
     }
 
-    /** 验签、解析并检查过期时间；任何一步失败都返回 empty，由安全层统一转 401。 */
+    /**
+     * 用 refresh 换新令牌对（轮转）。
+     *
+     * <p>校验顺序：验签 → typ=refresh → 未过期 → <b>白名单原子轮转</b>。
+     * 轮转未命中（过期/已用/已撤销/伪造）统一 401，不区分原因，避免向攻击者泄露可分辨信号。
+     */
+    public LoginResult refresh(String refreshToken) {
+        Rs256TokenCodec.TokenPayload payload = tokenCodec.parse(refreshToken, TYPE_REFRESH);
+        if (!refreshTokenStore.rotate(payload.jti(), payload.sub())) {
+            throw BizException.unauthorized("刷新令牌已失效或已撤销，请重新登录");
+        }
+        Account account = accounts.get(payload.sub());
+        if (account == null) {
+            throw BizException.unauthorized("刷新令牌已失效或已撤销，请重新登录");
+        }
+        log.debug("刷新令牌轮转成功 username={} oldJti={}", payload.sub(), payload.jti());
+        return issuePair(payload.sub(), account.role());
+    }
+
+    /** 注销：撤销 refresh 的白名单 jti。best-effort，幂等；access 在 ≤15 分钟内自然过期。 */
+    public void logout(String refreshToken) {
+        Rs256TokenCodec.TokenPayload payload = tokenCodec.parse(refreshToken, TYPE_REFRESH);
+        refreshTokenStore.revoke(payload.jti());
+        log.info("注销成功 username={} jti={}", payload.sub(), payload.jti());
+    }
+
+    /** 验签、解析并检查 access 的过期时间；任何一步失败都返回 empty，由安全层统一转 401。 */
     public Optional<AuthPrincipal> verify(String token) {
         if (token == null || token.isBlank()) {
             return Optional.empty();
         }
-        int dot = token.indexOf('.');
-        if (dot <= 0 || dot == token.length() - 1) {
-            return Optional.empty();
-        }
-        String payloadPart = token.substring(0, dot);
-        String signaturePart = token.substring(dot + 1);
-
         try {
-            byte[] expected = sign(payloadPart);
-            byte[] actual = Base64.getUrlDecoder().decode(signaturePart);
-            if (!MessageDigest.isEqual(expected, actual)) {
-                return Optional.empty();
-            }
-            TokenPayload payload = objectMapper.readValue(
-                    Base64.getUrlDecoder().decode(payloadPart), TokenPayload.class);
-            if (payload == null || payload.exp() <= Instant.now().getEpochSecond()) {
-                return Optional.empty();
-            }
+            Rs256TokenCodec.TokenPayload payload = tokenCodec.parse(token, TYPE_ACCESS);
             Role role = Role.from(payload.role());
             if (role == null || payload.sub() == null || payload.sub().isBlank()) {
                 return Optional.empty();
             }
             return Optional.of(new AuthPrincipal(payload.sub(), role));
-        } catch (GeneralSecurityException | IOException | IllegalArgumentException e) {
+        } catch (BizException e) {
+            log.debug("令牌校验失败: {}", e.getMessage());
             return Optional.empty();
+        }
+    }
+
+    private LoginResult issuePair(String username, Role role) {
+        long accessExp = Instant.now().getEpochSecond() + accessTtl.getSeconds();
+        long refreshExp = Instant.now().getEpochSecond() + refreshTtl.getSeconds();
+        // access 不入白名单（无状态验签）；refresh 的 jti 必须登记，且写入失败拒绝登录（fail-closed）
+        String accessJti = UUID.randomUUID().toString();
+        String refreshJti = UUID.randomUUID().toString();
+        if (!refreshTokenStore.put(refreshJti, username, refreshTtl)) {
+            throw BizException.unavailable("登录服务暂不可用（刷新令牌白名单写入失败），请稍后重试");
+        }
+        try {
+            String accessToken = tokenCodec.issue(TYPE_ACCESS, username, role.name(), accessJti, accessExp);
+            String refreshToken = tokenCodec.issue(TYPE_REFRESH, username, role.name(), refreshJti, refreshExp);
+            return new LoginResult(accessToken, refreshToken, username, role.name(),
+                    Instant.ofEpochSecond(accessExp).toString(),
+                    Instant.ofEpochSecond(refreshExp).toString());
+        } catch (Exception e) {
+            // 签发失败：白名单里已经登记的 refresh jti 必须撤掉，不留幽灵令牌
+            refreshTokenStore.revoke(refreshJti);
+            throw new IllegalStateException("签发双令牌失败", e);
         }
     }
 
@@ -138,33 +177,6 @@ public class AuthService {
         return out;
     }
 
-    private byte[] resolveSecret(String configured) {
-        if (configured != null && !configured.isBlank()) {
-            return configured.getBytes(StandardCharsets.UTF_8);
-        }
-        byte[] generated = new byte[32];
-        RANDOM.nextBytes(generated);
-        log.warn("未配置 BIDPULSE_AUTH_SECRET，已生成启动时随机密钥；重启后所有 token 失效");
-        return generated;
-    }
-
-    private String issue(String username, Role role, long expiresAt) {
-        try {
-            String json = objectMapper.writeValueAsString(new TokenPayload(username, role.name(), expiresAt));
-            String payload = Base64.getUrlEncoder().withoutPadding()
-                    .encodeToString(json.getBytes(StandardCharsets.UTF_8));
-            return payload + "." + Base64.getUrlEncoder().withoutPadding().encodeToString(sign(payload));
-        } catch (GeneralSecurityException | JsonProcessingException e) {
-            throw new IllegalStateException("签发登录 token 失败", e);
-        }
-    }
-
-    private byte[] sign(String payload) throws GeneralSecurityException {
-        Mac mac = Mac.getInstance(HMAC_ALGORITHM);
-        mac.init(new SecretKeySpec(secret, HMAC_ALGORITHM));
-        return mac.doFinal(payload.getBytes(StandardCharsets.UTF_8));
-    }
-
     private static String randomPassword() {
         StringBuilder sb = new StringBuilder(16);
         for (int i = 0; i < 16; i++) {
@@ -176,9 +188,15 @@ public class AuthService {
     private record Account(String passwordHash, Role role) {
     }
 
-    private record TokenPayload(String sub, String role, long exp) {
-    }
-
-    public record LoginResult(String token, String username, String role, String expiresAt) {
+    /**
+     * 双令牌登录结果。
+     *
+     * @param accessToken      15 分钟无状态访问令牌（Authorization: Bearer）
+     * @param refreshToken     7 天轮转刷新令牌，jti 在 Redis 白名单
+     * @param accessExpiresAt  access 过期时间（ISO-8601）
+     * @param refreshExpiresAt refresh 过期时间（ISO-8601）
+     */
+    public record LoginResult(String accessToken, String refreshToken, String username, String role,
+                              String accessExpiresAt, String refreshExpiresAt) {
     }
 }

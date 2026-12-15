@@ -83,7 +83,8 @@ class ArchitectureRulesTest {
     static final ArchRule event_and_entity_are_framework_free =
             noClasses().that().resideInAnyPackage("com.bidpulse.event..", "com.bidpulse.entity..")
                     .should().dependOnClassesThat()
-                    .resideInAnyPackage("org.springframework..", "org.apache.kafka..", "com.fasterxml.jackson..")
+                    .resideInAnyPackage("org.springframework..", "org.apache.kafka..",
+                            "com.fasterxml.jackson..", "tools.jackson..")
                     .because("领域载荷保持纯 Java，序列化与框架适配放在边界层");
 
     @ArchTest

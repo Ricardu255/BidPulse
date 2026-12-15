@@ -55,7 +55,6 @@ export const initialExperiments: ExperimentsView = {
   fallbackForce: false,
   frequencyEnabled: true,
   frequencyMaxPerHour: 3,
-  detailSyncInsert: false,
   consoleAllowWrite: true,
 }
 

@@ -17,6 +17,8 @@ ALTER TABLE bid_log MODIFY age TINYINT NOT NULL DEFAULT 0
 
 DROP TABLE IF EXISTS audit_log;
 
+DROP TABLE IF EXISTS bid_event_outbox;
+
 ALTER TABLE billing_event DROP INDEX idx_ad_ts;
 ALTER TABLE billing_event DROP COLUMN payload_hash;
 

@@ -118,7 +118,7 @@ async function submit(): Promise<void> {
       <div class="login-hint">
         <strong>本地演示</strong>
         <p>密码只从环境变量注入；未配置时后端启动日志会生成一次性随机密码。</p>
-        <p>生产请设置 <code>BIDPULSE_AUTH_SECRET</code> 与对应账号的 <code>BIDPULSE_*_PASSWORD</code>。</p>
+        <p>生产请设置 <code>BIDPULSE_AUTH_RSA_PRIVATE_KEY</code> / <code>BIDPULSE_AUTH_RSA_PUBLIC_KEY</code> 与对应账号的 <code>BIDPULSE_*_PASSWORD</code>。</p>
       </div>
     </el-card>
   </div>

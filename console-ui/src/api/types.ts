@@ -262,7 +262,6 @@ export interface ExperimentsView {
   fallbackForce: boolean
   frequencyEnabled: boolean
   frequencyMaxPerHour: number
-  detailSyncInsert: boolean
   consoleAllowWrite: boolean
 }
 

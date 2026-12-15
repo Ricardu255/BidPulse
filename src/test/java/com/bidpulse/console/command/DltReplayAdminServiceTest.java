@@ -4,7 +4,7 @@ import com.bidpulse.api.BizException;
 import com.bidpulse.config.BidPulseProperties;
 import com.bidpulse.job.DltReplayJob;
 import com.bidpulse.testsupport.BidPulseIntegrationTest;
-import org.apache.kafka.clients.consumer.ConsumerConfig;
+import com.bidpulse.infra.kafka.DltConsumerFactory;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -14,12 +14,10 @@ import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.autoconfigure.kafka.KafkaProperties;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.kafka.core.KafkaTemplate;
 
 import java.time.Duration;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -44,7 +42,7 @@ class DltReplayAdminServiceTest {
     @Autowired
     private KafkaTemplate<String, String> kafkaTemplate;
     @Autowired
-    private KafkaProperties kafkaProperties;
+    private DltConsumerFactory consumerFactory;
     @Autowired
     private BidPulseProperties props;
 
@@ -59,12 +57,8 @@ class DltReplayAdminServiceTest {
                 + "\"advertiserId\":11,\"winBid\":1.50,\"payPrice\":1.01,"
                 + "\"fallback\":false,\"hasAd\":true,\"priceMode\":1}";
 
-        Map<String, Object> conf = new HashMap<>(kafkaProperties.buildConsumerProperties(null));
-        conf.put(ConsumerConfig.GROUP_ID_CONFIG, "it-dlt-check-" + UUID.randomUUID());
-        conf.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
-        conf.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
-
-        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(conf)) {
+        try (KafkaConsumer<String, String> consumer = consumerFactory.create(
+                "it-dlt-check-" + UUID.randomUUID(), "earliest", null)) {
             List<PartitionInfo> infos = consumer.partitionsFor(topic);
             assertNotNull(infos, "主主题必须已存在");
             List<TopicPartition> tps = infos.stream()

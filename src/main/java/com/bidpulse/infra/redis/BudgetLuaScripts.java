@@ -27,7 +27,7 @@ final class BudgetLuaScripts {
      * ARGV[5] = 频次 Hash 的 field（adId）
      * ARGV[6] = 每小时最大成交次数
      * ARGV[7] = 频次 key 的 TTL(秒)
-     * 返回：1 = 扣减成功；0 = 余额不足；-1 = 双 key 都缺失，需要 DB 重建；2 = 频次超限。
+     * 返回：1 = 扣减成功；0 = 余额不足；-1 = spent 缺失（状态不完整），需要 DB 重建；2 = 频次超限。
      */
     private static final String DEDUCT_LUA =
             // 先做频次判断：被频次拦下时不触碰预算 key，也不会走到 NEEDS_SEED 的 DB 重建。
@@ -40,9 +40,10 @@ final class BudgetLuaScripts {
             "end\n" +
             "local bal = redis.call('GET', KEYS[1])\n" +
             "local spentRaw = redis.call('GET', KEYS[2])\n" +
-            // 双 key 都缺失：无法知道今天已经花掉多少，绝不能按「整笔日预算」放款。
-            // 返回 -1 交给调用方用 billing_event 当日汇总重建，重建后再重试扣减。
-            "if not bal and not spentRaw then\n" +
+            // spent 缺失：无法知道今天已经花掉多少，绝不能按「整笔日预算」放款。
+            // 即使 budget key 碰巧存在（历史版本预热遗留 / 人工写入），它也不能作为
+            // 「已消耗为 0」的依据；一律返回 -1 用 billing_event 当日汇总重建后重试。
+            "if not spentRaw then\n" +
             "  return -1\n" +
             "end\n" +
             "local ttl = tonumber(ARGV[3])\n" +
@@ -95,18 +96,33 @@ final class BudgetLuaScripts {
      * ARGV[3] = key TTL(秒)
      * 返回：播种后（或并发请求已写入）的剩余额度(分)。
      *
-     * <p>两个 SET 都用 {@code NX}：与并发扣减/并发播种竞争时，绝不覆盖已经生效的状态；
-     * 调用方播种后重试一次扣减，由扣减脚本基于最终值做判定。
+     * <p><b>以 spent 是否存在作为「状态是否可信」的判据</b>：
+     * <ul>
+     *   <li>spent 缺失（双 key 丢失，或历史遗留只有 budget）：budget 不可信，
+     *       按 DB 账单覆盖写入两个 key；</li>
+     *   <li>spent 已存在（并发请求已播种，或 Redis 里仍有有效状态）：绝不覆盖现有 spent，
+     *       只用 NX 补齐缺失的 budget（按「日预算 − 当前 spent」反推），保留并发扣减结果。</li>
+     * </ul>
+     * 判据与写入都在同一个 Lua 内原子完成，避免「检查时缺失 → 写入时已被并发建立」的竞态。
      */
     private static final String SEED_LUA =
             "local daily = tonumber(ARGV[1])\n" +
-            "local spent = math.floor(tonumber(ARGV[2]))\n" +
+            "local dbSpent = math.floor(tonumber(ARGV[2]) or 0)\n" +
+            "if dbSpent < 0 then dbSpent = 0 end\n" +
+            "local ttl = tonumber(ARGV[3])\n" +
+            "local spentRaw = redis.call('GET', KEYS[2])\n" +
+            "if not spentRaw then\n" +
+            "  local bal = daily - dbSpent\n" +
+            "  if bal < 0 then bal = 0 end\n" +
+            "  redis.call('SET', KEYS[1], bal, 'EX', ttl)\n" +
+            "  redis.call('SET', KEYS[2], dbSpent, 'EX', ttl)\n" +
+            "  return bal\n" +
+            "end\n" +
+            "local spent = math.floor(tonumber(spentRaw) or 0)\n" +
             "if spent < 0 then spent = 0 end\n" +
             "local bal = daily - spent\n" +
             "if bal < 0 then bal = 0 end\n" +
-            "local ttl = tonumber(ARGV[3])\n" +
             "redis.call('SET', KEYS[1], bal, 'EX', ttl, 'NX')\n" +
-            "redis.call('SET', KEYS[2], spent, 'EX', ttl, 'NX')\n" +
             "return tonumber(redis.call('GET', KEYS[1]))\n";
 
     static final RedisScript<Long> SEED_SCRIPT = new DefaultRedisScript<>(SEED_LUA, Long.class);

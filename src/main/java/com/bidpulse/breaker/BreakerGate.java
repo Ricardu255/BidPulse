@@ -16,8 +16,8 @@ package com.bidpulse.breaker;
  *   <li>{@link LocalBreakerGate} —— 项目早期自写的纯 JDK 熔断器，<b>保留作对照基线</b>，
  *       用于产出「换成 Sentinel 前后」的 A/B 压测数据。</li>
  * </ul>
- * 与项目里已有的 {@code bidpulse.fallback.enabled} / {@code bidpulse.fallback.force} /
- * {@code bidpulse.detail.sync-insert} 三个测量开关同一套路。
+ * 与项目里已有的 {@code bidpulse.fallback.enabled} / {@code bidpulse.fallback.force}
+ * 两个测量开关同一套路。
  *
  * <p><b>调用方约定（务必遵守）。</b> {@link BreakerOpenException} 是 unchecked 的，
  * 所以 catch 顺序必须是：
