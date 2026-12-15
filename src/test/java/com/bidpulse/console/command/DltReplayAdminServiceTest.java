@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * 单条 DLT 重放的真实 Kafka 集成测试。
@@ -56,6 +57,8 @@ class DltReplayAdminServiceTest {
                 + "\",\"ts\":1793380000000,\"region\":\"110000\",\"adId\":110,"
                 + "\"advertiserId\":11,\"winBid\":1.50,\"payPrice\":1.01,"
                 + "\"fallback\":false,\"hasAd\":true,\"priceMode\":1}";
+        awaitTopicMetadata(dltTopic);
+        awaitTopicMetadata(topic);
 
         try (KafkaConsumer<String, String> consumer = consumerFactory.create(
                 "it-dlt-check-" + UUID.randomUUID(), "earliest", null)) {
@@ -85,6 +88,7 @@ class DltReplayAdminServiceTest {
     @DisplayName("不可解析报文返回 SKIPPED_INVALID")
     void replayOne_skipsInvalidPayload() throws Exception {
         String key = "it-dlt-invalid-" + UUID.randomUUID();
+        awaitTopicMetadata(props.getKafka().getDltTopic());
         RecordMetadata meta = kafkaTemplate.send(props.getKafka().getDltTopic(), key, "not-json")
                 .get(10, TimeUnit.SECONDS).getRecordMetadata();
 
@@ -102,6 +106,25 @@ class DltReplayAdminServiceTest {
         BizException badRequest = assertThrows(BizException.class,
                 () -> service.replayOne(-1, 0));
         assertEquals(400, badRequest.getStatus());
+    }
+
+    /**
+     * 等生产者拿到 topic 元数据，避免冷启动首次 send 在 max.block.ms 内拿不到元数据：
+     * 生产者是懒加载的，测试不是生产热点路径，这里显式等待而不是依赖启动时序。
+     */
+    private void awaitTopicMetadata(String topic) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 15_000;
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                if (!kafkaTemplate.partitionsFor(topic).isEmpty()) {
+                    return;
+                }
+            } catch (Exception ignored) {
+                // 元数据未就绪，稍后重试
+            }
+            Thread.sleep(200);
+        }
+        fail("Kafka 元数据在 15s 内未就绪: " + topic);
     }
 
     private static ConsumerRecord<String, String> awaitKey(KafkaConsumer<String, String> consumer,
