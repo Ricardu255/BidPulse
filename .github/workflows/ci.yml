@@ -292,8 +292,8 @@ jobs:
       BIDPULSE_KAFKA_BOOTSTRAP: 127.0.0.1:9092
       BIDPULSE_KAFKA_TOPIC: bidpulse_e2e_bid_event
       BIDPULSE_KAFKA_DLT_TOPIC: bidpulse_e2e_bid_event.DLT
-      # 仅用于 CI 的临时凭据，不是仓库里的真实密钥
-      BIDPULSE_AUTH_SECRET: ci-e2e-auth-secret-not-for-production
+      # 仅用于 CI 的临时凭据，不是仓库里的真实密钥；
+      # RSA 密钥对未设置时 AuthService 会生成一次性密钥（仅该次 CI 进程内有效）
       BIDPULSE_ADMIN_PASSWORD: ci-e2e-admin-password
       E2E_USERNAME: admin
       E2E_PASSWORD: ci-e2e-admin-password

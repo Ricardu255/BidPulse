@@ -12,7 +12,11 @@
 
 ```bash
 cd ..
-BIDPULSE_AUTH_SECRET='<至少 32 字节随机串>' \
+# 本地演示可省略 RSA 密钥对（后端会生成一次性密钥）；需要持久化会话时用 openssl 生成
+#   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out rsa-private.pem
+#   openssl pkey -in rsa-private.pem -pubout -out rsa-public.pem
+BIDPULSE_AUTH_RSA_PRIVATE_KEY="$(cat ../rsa-private.pem)" \
+BIDPULSE_AUTH_RSA_PUBLIC_KEY="$(cat ../rsa-public.pem)" \
 BIDPULSE_ADMIN_PASSWORD='<管理员密码>' \
 BIDPULSE_OPERATOR_PASSWORD='<操作员密码>' \
 BIDPULSE_VIEWER_PASSWORD='<只读密码>' \

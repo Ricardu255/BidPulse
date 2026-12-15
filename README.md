@@ -209,17 +209,21 @@ npm run dev
 
 打开 <http://localhost:5173/>。
 
-控制台登录使用双令牌：access（15 分钟）随请求携带，refresh（7 天）用于轮转；角色分 VIEWER / OPERATOR / ADMIN。密码与 RSA 密钥对只从环境变量注入，不写入仓库：
+控制台登录使用双令牌：access（15 分钟）随请求携带，refresh（7 天）用于轮转；角色分 VIEWER / OPERATOR / ADMIN。密码与 RSA 密钥对（PKCS#8 私钥 / X.509 公钥 PEM）只从环境变量注入，不写入仓库：
 
 ```bash
-BIDPULSE_AUTH_SECRET='<至少 32 字节的随机串>' \
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out rsa-private.pem
+openssl pkey -in rsa-private.pem -pubout -out rsa-public.pem
+
+BIDPULSE_AUTH_RSA_PRIVATE_KEY="$(cat ./rsa-private.pem)" \
+BIDPULSE_AUTH_RSA_PUBLIC_KEY="$(cat ./rsa-public.pem)" \
 BIDPULSE_ADMIN_PASSWORD='<管理员密码>' \
 BIDPULSE_OPERATOR_PASSWORD='<操作员密码>' \
 BIDPULSE_VIEWER_PASSWORD='<只读密码>' \
 mvn spring-boot:run
 ```
 
-未配置密码时，启动日志会生成一次性随机密码（仅本地演示）。登录接口为 `POST /console-api/v1/auth/login`，之后请求带 `Authorization: Bearer <accessToken>`；过期由前端用 `POST /console-api/v1/auth/refresh` 轮转，`/auth/logout` 撤销 refresh 白名单。存量库用 `sql/migrations/20261105_06_audit_log.sql` 补建 `audit_log`；缺失时审计只打应用日志，不影响业务。
+本地演示可留空 RSA 密钥对与密码：启动日志会生成一次性 RSA 密钥与随机密码；`prod` profile 必须显式注入持久化密钥对与全部账号密码。登录接口为 `POST /console-api/v1/auth/login`，之后请求带 `Authorization: Bearer <accessToken>`；过期由前端用 `POST /console-api/v1/auth/refresh` 轮转，`/auth/logout` 撤销 refresh 白名单。存量库用 `sql/migrations/20261105_06_audit_log.sql` 补建 `audit_log`；缺失时审计只打应用日志，不影响业务。
 
 单 jar 演示时把前端产物构建到后端静态目录：
 
@@ -526,7 +530,7 @@ VIEWER 只读；OPERATOR 可执行控制台写操作；ADMIN 额外可写 `/admi
 | `BIDPULSE_KAFKA_BOOTSTRAP` | `127.0.0.1:9092` | Kafka broker |
 | `BIDPULSE_KAFKA_TOPIC` / `BIDPULSE_KAFKA_DLT_TOPIC` | `bid_event` / `bid_event.DLT` | 集成测试用 `bidpulse_it_*` |
 | `BIDPULSE_KAFKA_REPLICAS` | `1` | 主题副本数；设为 3 时自动加 `min.insync.replicas=2` |
-| `BIDPULSE_AUTH_SECRET` | 空 | 生产必填 |
+| `BIDPULSE_AUTH_RSA_PRIVATE_KEY` / `BIDPULSE_AUTH_RSA_PUBLIC_KEY` | 空 | RS256 签名密钥对（PKCS#8 私钥 / X.509 公钥 PEM），必须同时提供；`prod` 必填，留空时启动生成一次性密钥 |
 | `BIDPULSE_ADMIN_PASSWORD` 等 | 空 | 生产需为所有已配置账号设置密码（默认 admin/operator/viewer） |
 | `BIDPULSE_HEALTH_DETAILS` | `when-authorized` | 本地排障可临时设 `always` |
 | `BIDPULSE_CONSOLE_READ_MAX_POOL_SIZE` / `MIN_IDLE` / `CONNECT_TIMEOUT_MS` / `QUERY_TIMEOUT_SECONDS` | `4` / `1` / `3000` / `2` | 控制台只读池容量与超时 |
@@ -535,7 +539,7 @@ VIEWER 只读；OPERATOR 可执行控制台写操作；ADMIN 额外可写 `/admi
 - `.env.example` 是模板；**Spring Boot 不会自动读取 `.env`**，需要 `export`、`docker --env-file` 或 systemd `EnvironmentFile`。
 - `application.yml` 中的密码/密钥一律写成 `${ENV_VAR:}`，不写默认明文；`.env`、`*.key`、`*.pem`、`application-local.yml` 已加入 `.gitignore`，CI 用 `tools/check-secrets.sh` 扫描高置信度泄露。
 - `BidPulseProperties` 开启了 `@Validated` + Bean Validation：金额、比例、cron 表达式、Kafka 主题名、角色等在**启动时**校验，配置写错直接失败，不会等到运行期才炸。
-- `prod` profile 额外由 `ProductionConfigGuard` 兜底：缺少 `BIDPULSE_AUTH_SECRET`、数据库密码或**任一已配置账号**的密码时拒绝启动（默认配置含 admin/operator/viewer 三个账号）；`application-prod.yml` 只暴露 `health,info`。
+- `prod` profile 额外由 `ProductionConfigGuard` 兜底：缺少 `BIDPULSE_AUTH_RSA_PRIVATE_KEY`、`BIDPULSE_AUTH_RSA_PUBLIC_KEY`、数据库密码或**任一已配置账号**的密码时拒绝启动（默认配置含 admin/operator/viewer 三个账号）；`application-prod.yml` 只暴露 `health,info`。
 
 ---
 
