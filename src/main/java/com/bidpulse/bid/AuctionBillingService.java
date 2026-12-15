@@ -79,8 +79,8 @@ public class AuctionBillingService {
      */
     public BillingOutcome bill(String requestId, String userId, List<Ad> matched,
                                long deadline, BidTraceBuilder trace) {
-        // 检索阶段预算预热：批量检测缺失 key，缺 spent 时按 billing_event 当日汇总恢复。
-        // best-effort：失败忽略，计费时 Lua 仍会 NEEDS_SEED 重建。
+        // 检索阶段预算预热：纯 Redis 补齐缺失 budget（spent 可信时）；spent 缺失不查 DB，
+        // 交给下方扣减循环的 NEEDS_SEED 在 deadline/DB 超时边界内按账单重建。
         try {
             budgetService.warmBudgets(matched);
             if (trace != null) {
