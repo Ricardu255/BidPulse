@@ -80,9 +80,9 @@ class BidFlowTest {
      * 等生产者拿到 topic 元数据，再发竞价请求。
      *
      * <p><b>为什么需要</b>：Kafka 生产者是懒加载的，首次 {@code send()} 才去拉元数据；
-     * 而本项目为了不拖住 {@code /bid} 把 {@code max.block.ms} 压到 100ms。
-     * 元数据没就绪时这次发送会直接抛 {@code Topic ... not present in metadata after 100 ms}，
-     * 事件是 fire-and-forget，失败只记日志——用例随后等消费落库必然超时。
+     * 本项目生产者由后台 Outbox 中继与 DLT 重放使用（{@code /bid} 不再直接触碰 Kafka），
+     * {@code max.block.ms=3000}。元数据没就绪时发送会在超时后失败，事件留在 Outbox 等下一轮，
+     * 用例随后等待消费落库就会空等——这里先把元数据等就绪，把用例变成只依赖「Kafka 可用」。
      *
      * <p>这里只查元数据（不投递消息，也不会污染 DLT），把用例从「依赖启动顺序/机器快慢」
      * 变成「依赖 Kafka 可用」。
@@ -95,7 +95,7 @@ class BidFlowTest {
                     return;
                 }
             } catch (Exception ignored) {
-                // 元数据未就绪：max.block.ms=100 会很快超时，重试即可
+                // 元数据未就绪：等待 max.block.ms 后失败，重试即可
             }
             Thread.sleep(200);
         }
@@ -127,7 +127,7 @@ class BidFlowTest {
      */
     @Test
     void bid_endToEnd_winnerBilledAndConsumedByAllGroups() throws Exception {
-        // 先确保生产者已拿到 topic 元数据，否则 max.block.ms=100 会让这次事件发送直接失败
+        // 先确保生产者已拿到 topic 元数据，否则 max.block.ms=3000 会让这次事件发送直接失败
         awaitProducerMetadata();
 
         mockMvc.perform(post("/bid")

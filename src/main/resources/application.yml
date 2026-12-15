@@ -82,9 +82,10 @@ spring:
         batch.size: 32768
         # send() 并非永不阻塞：broker 不可达 / topic 元数据拿不到 / 发送缓冲区满时，
         # KafkaProducer 会在调用线程上最多等待 max.block.ms（默认 60s）才抛超时。
-        # 竞价事件是旁路，绝不能被它拖住 /bid 主线程，因此收紧到 100ms：
-        # 拿不到元数据就直接失败（由 publish 的异常处理记录），不影响竞价返回。
-        max.block.ms: 100
+        # 竞价主链路已改为 Outbox（/bid 不再直接触碰 Kafka），使用 producer 的只有
+        # 后台 Outbox 中继与 DLT 重放；这里保留 3s 与发送确认超时对齐：
+        # 冷启动/首次向新 topic 发送时给元数据拉取留出时间，避免 100ms 级别的误失败。
+        max.block.ms: 3000
     consumer:
       # 不设全局 group-id：三个消费者都在 @KafkaListener 上显式指定了各自的 groupId
       # （billing-recon / hourly-preagg / freq-antifraud），全局值不会被使用，
