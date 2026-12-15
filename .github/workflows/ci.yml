@@ -195,7 +195,7 @@ jobs:
             if grep -qE "<<< (FAILURE|ERROR)!" "$f"; then
               found=1
               file="$(basename "$f" .txt)"
-              message="$(grep -E "Tests run:|<<< (FAILURE|ERROR)!|^[a-zA-Z0-9_]+.*-- Time elapsed" "$f" \
+              message="$(grep -E "Tests run:|<<< (FAILURE|ERROR)!|-- Time elapsed|^[a-zA-Z0-9_.$]+(Exception|Error)" "$f" \
                 | head -n 12 | tr '\n' ' ')"
               echo "::error title=Surefire failure ${file}::${message}"
             fi
