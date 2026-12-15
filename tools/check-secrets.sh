@@ -49,7 +49,8 @@ scan() {
   local pattern="$1"
   shift
   local hits rc=0
-  hits="$(git grep -nIE "$pattern" -- "$@" 2>/dev/null)" || rc=$?
+  # -e 必须显式传入：私钥正则以 "-----" 开头，不加 -e 会被 git grep 当成选项解析（exit 129）
+  hits="$(git grep -nIE -e "$pattern" -- "$@" 2>/dev/null)" || rc=$?
   if [ "$rc" -gt 1 ]; then
     echo "密钥扫描失败：git grep 执行出错（exit $rc，pattern=$pattern）" >&2
     exit 1
