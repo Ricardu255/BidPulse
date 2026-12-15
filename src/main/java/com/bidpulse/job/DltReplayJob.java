@@ -2,8 +2,7 @@ package com.bidpulse.job;
 
 import com.bidpulse.config.BidPulseProperties;
 import com.bidpulse.event.BidEvent;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
@@ -15,7 +14,8 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.internals.RecordHeader;
-import org.springframework.boot.autoconfigure.kafka.KafkaProperties;
+import org.springframework.boot.kafka.autoconfigure.KafkaConfigBuilder;
+import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -139,7 +139,7 @@ public class DltReplayJob {
         long maxDurationMs = Math.max(1, cfg.getDltReplayMaxDurationMs());
 
         // 本项目未配置 SSL bundle，传 null 走无 SSL 分支
-        Map<String, Object> conf = new HashMap<>(kafkaProperties.buildConsumerProperties(null));
+        Map<String, Object> conf = new HashMap<>(KafkaConfigBuilder.of(kafkaProperties).consumer().build());
         // 独立消费组 + 手动提交：与业务消费组的位点互不影响，且失败时不推进
         conf.put(ConsumerConfig.GROUP_ID_CONFIG, REPLAY_GROUP);
         conf.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);

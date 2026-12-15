@@ -7,9 +7,9 @@ import com.bidpulse.console.dto.RecentBidView;
 import com.bidpulse.console.dto.TrendPoint;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.boot.actuate.health.CompositeHealth;
-import org.springframework.boot.actuate.health.HealthComponent;
-import org.springframework.boot.actuate.health.HealthEndpoint;
+import org.springframework.boot.health.actuate.endpoint.CompositeHealthDescriptor;
+import org.springframework.boot.health.actuate.endpoint.HealthDescriptor;
+import org.springframework.boot.health.actuate.endpoint.HealthEndpoint;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -189,13 +189,13 @@ public class ConsoleOverviewService {
     private Map<String, String> health() {
         Map<String, String> out = new LinkedHashMap<>();
         try {
-            HealthComponent component = healthEndpoint.health();
+            HealthDescriptor component = healthEndpoint.health();
             if (component == null) {
                 // Actuator 在端点未就绪时可能返回 null；概览降级为 UNKNOWN 而不是抛 NPE。
                 out.put("overall", "UNKNOWN");
             } else {
                 out.put("overall", component.getStatus().getCode());
-                if (component instanceof CompositeHealth composite && composite.getComponents() != null) {
+                if (component instanceof CompositeHealthDescriptor composite && composite.getComponents() != null) {
                     composite.getComponents().forEach((name, detail) ->
                             out.put(name, detail.getStatus().getCode()));
                 }

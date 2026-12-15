@@ -7,7 +7,7 @@
   <parent>
     <groupId>org.springframework.boot</groupId>
     <artifactId>spring-boot-starter-parent</artifactId>
-    <version>3.2.5</version>
+    <version>4.2.0</version>
     <relativePath/>
   </parent>
 
@@ -45,10 +45,10 @@
   </properties>
 
   <dependencies>
-    <!-- Web：竞价接口与管理端 REST 接口 -->
+    <!-- Web：竞价接口与管理端 REST 接口（Boot 4 模块化后的 MVC starter） -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-web</artifactId>
+      <artifactId>spring-boot-starter-webmvc</artifactId>
     </dependency>
 
     <!-- Spring Security：控制台/管理端登录、角色权限与统一 401/403 响应 -->
@@ -76,6 +76,13 @@
       <artifactId>micrometer-registry-prometheus</artifactId>
     </dependency>
 
+    <!-- Caffeine：候选检索读缓存（本地堆内，µs 级命中）。
+         版本由 spring-boot-dependencies BOM 管理，不显式指定。 -->
+    <dependency>
+      <groupId>com.github.ben-manes.caffeine</groupId>
+      <artifactId>caffeine</artifactId>
+    </dependency>
+
     <!-- Redis：预算余额与 Lua 原子扣减 -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
@@ -93,7 +100,7 @@
     <dependency>
       <groupId>org.mybatis.spring.boot</groupId>
       <artifactId>mybatis-spring-boot-starter</artifactId>
-      <version>3.0.3</version>
+      <version>4.1.0</version>
     </dependency>
 
     <!-- MySQL 驱动 -->
@@ -103,10 +110,10 @@
       <scope>runtime</scope>
     </dependency>
 
-    <!-- Kafka：竞价事件旁路（M6 启用，此处先引入依赖） -->
+    <!-- Kafka：竞价事件旁路（M6 启用；Boot 4 的 Kafka 自动配置在独立模块里） -->
     <dependency>
-      <groupId>org.springframework.kafka</groupId>
-      <artifactId>spring-kafka</artifactId>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-kafka</artifactId>
     </dependency>
 
     <!--
@@ -133,6 +140,13 @@
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+
+    <!-- Boot 4 起测试 starter 模块化：@WebMvcTest/@AutoConfigureMockMvc 在 webmvc-test 模块 -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-webmvc-test</artifactId>
       <scope>test</scope>
     </dependency>
 

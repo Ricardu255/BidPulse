@@ -9,7 +9,8 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.TopicPartition;
-import org.springframework.boot.autoconfigure.kafka.KafkaProperties;
+import org.springframework.boot.kafka.autoconfigure.KafkaConfigBuilder;
+import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -36,7 +37,7 @@ public class DltReplayAdminService {
             throw BizException.badRequest("partition / offset 不能为负数");
         }
         String topic = props.getKafka().getDltTopic();
-        Map<String, Object> conf = new HashMap<>(kafkaProperties.buildConsumerProperties(null));
+        Map<String, Object> conf = new HashMap<>(KafkaConfigBuilder.of(kafkaProperties).consumer().build());
         conf.put(ConsumerConfig.GROUP_ID_CONFIG, "console-dlt-replay-one");
         conf.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
 

@@ -9,7 +9,7 @@
 |---|---|---|
 | JDK | 17+ | `maven-enforcer-plugin` 会在构建开始时校验 |
 | Maven | 3.8+ | 同样由 enforcer 校验 |
-| Node.js | 20+ | 控制台 `console-ui/` |
+| Node.js | 22.12+（推荐 24 LTS） | 控制台 `console-ui/` |
 | MySQL / Redis / Kafka | 见 `docker-compose.yml` | 只有跑集成测试 / 真实后端 E2E 时需要 |
 
 首次启动：

@@ -39,8 +39,11 @@ public class ProductionConfigGuard {
      */
     static List<String> missingSecrets(BidPulseProperties props, String dbPassword) {
         List<String> missing = new ArrayList<>();
-        if (isBlank(props.getAuth().getSecret())) {
-            missing.add("BIDPULSE_AUTH_SECRET");
+        if (isBlank(props.getAuth().getRsaPrivateKeyPem())) {
+            missing.add("BIDPULSE_AUTH_RSA_PRIVATE_KEY");
+        }
+        if (isBlank(props.getAuth().getRsaPublicKeyPem())) {
+            missing.add("BIDPULSE_AUTH_RSA_PUBLIC_KEY");
         }
         if (isBlank(dbPassword)) {
             missing.add("BIDPULSE_DB_PASSWORD（或 MYSQL_PASSWORD）");

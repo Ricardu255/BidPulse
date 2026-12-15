@@ -20,9 +20,10 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.Map;
 
 /**
- * 控制台登录入口：用户名/密码换 Bearer token，之后由 {@code TokenAuthFilter} 验签。
+ * 控制台认证入口：登录换双令牌（access + refresh），之后由 {@code TokenAuthFilter} 验签。
  *
- * <p>登录成功/失败都写审计；失败只记录用户名，不记录密码。
+ * <p>登录/刷新/注销都写审计；失败只记录用户名，不记录密码与令牌。
+ * refresh/logout 不需要 access（refresh 本身就是凭据），由安全层放行、自行校验。
  */
 @RestController
 @RequestMapping("/console-api/v1/auth")
@@ -59,6 +60,39 @@ public class ConsoleAuthController {
                 "role", principal.role().name()));
     }
 
+    /** 用 refresh 换新令牌对（轮转：旧 jti 作废）。 */
+    @PostMapping("/refresh")
+    public ApiResponse<AuthService.LoginResult> refresh(@Valid @RequestBody RefreshRequest request,
+                                                        HttpServletRequest http) {
+        try {
+            AuthService.LoginResult result = authService.refresh(request.refreshToken());
+            auditService.record(result.username(), result.role(), "REFRESH", http.getRequestURI(),
+                    200, AuditService.clientIp(http), null);
+            return ApiResponse.ok(result);
+        } catch (BizException e) {
+            auditService.record("anonymous", "ANONYMOUS", "REFRESH", http.getRequestURI(),
+                    e.getStatus(), AuditService.clientIp(http), null);
+            throw e;
+        }
+    }
+
+    /** 注销：撤销 refresh 白名单。幂等；已失效的 refresh 返回 401（与刷新同一语义）。 */
+    @PostMapping("/logout")
+    public ApiResponse<Void> logout(@Valid @RequestBody RefreshRequest request,
+                                    HttpServletRequest http) {
+        try {
+            authService.logout(request.refreshToken());
+        } finally {
+            // 注销动作本身必须留审计；令牌无效也记一次（可能是在重放/探测）
+            auditService.record("unknown", "ANONYMOUS", "LOGOUT", http.getRequestURI(),
+                    200, AuditService.clientIp(http), null);
+        }
+        return ApiResponse.ok(null);
+    }
+
     public record LoginRequest(@NotBlank String username, @NotBlank String password) {
+    }
+
+    public record RefreshRequest(@NotBlank String refreshToken) {
     }
 }

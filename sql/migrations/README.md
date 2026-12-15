@@ -108,3 +108,4 @@ VALUES ('YYYYMMDD_NN', '一句话说明');
 | `20261105_06` | `audit_log` 建表（早期库缺失时补建） |
 | `20261105_07` | `processed_event` / `billing_event` 增加 `payload_hash`（识别同 eventId 不同载荷） |
 | `20261105_08` | `bid_log.trace_json`（控制台竞价决策轨迹，可空、不参与对账） |
+| `20261122_01` | `bid_event_outbox` 建表（竞价事件先落库后投递，Kafka 故障不丢账） |

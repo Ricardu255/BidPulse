@@ -224,6 +224,17 @@ CREATE TABLE audit_log (
   KEY idx_audit_created (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='控制台与管理端写操作审计';
 
+CREATE TABLE bid_event_outbox (
+  id         BIGINT       NOT NULL AUTO_INCREMENT COMMENT '自增主键；中继按 id 升序投递，保持同分区事件有序',
+  event_id   VARCHAR(64)  NOT NULL COMMENT '竞价事件 ID；与消费端 processed_event 幂等键一致',
+  part_key   VARCHAR(64)  NOT NULL COMMENT 'Kafka 分区键（adId 或 fallback），同一广告事件落同一分区严格有序',
+  payload    MEDIUMTEXT   NOT NULL COMMENT 'BidEvent JSON，与原 Kafka 消息体逐字节一致',
+  created_at DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '入箱时间；Kafka 故障时用于观察堆积时长',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_outbox_event (event_id),
+  KEY idx_outbox_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='竞价事件 Outbox：先落库后投递，Kafka 故障不丢账';
+
 -- ---------------------------------------------------------------------
 -- baseline 已包含的迁移版本（与 sql/migrations/ 一一对应）
 -- 存量库执行迁移脚本时也会写入同样的记录；INSERT IGNORE 保证只记一次。
@@ -237,4 +248,5 @@ INSERT IGNORE INTO schema_migration(version, description) VALUES
   ('20261105_05', 'ad_target.uk_ad_dim'),
   ('20261105_06', 'audit_log 建表'),
   ('20261105_07', 'processed_event/billing_event payload_hash'),
-  ('20261105_08', 'bid_log.trace_json 决策轨迹');
+  ('20261105_08', 'bid_log.trace_json 决策轨迹'),
+  ('20261122_01', 'bid_event_outbox 建表（竞价事件先落库后投递）');

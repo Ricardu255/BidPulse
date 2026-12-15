@@ -2,7 +2,7 @@ package com.bidpulse.console.query;
 
 import com.bidpulse.api.BizException;
 import com.bidpulse.api.dto.BidTrace;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.EmptyResultDataAccessException;

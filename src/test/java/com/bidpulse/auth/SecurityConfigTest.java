@@ -4,13 +4,13 @@ import com.bidpulse.audit.AuditService;
 import com.bidpulse.config.BidPulseProperties;
 import com.bidpulse.console.api.ConsoleAuthController;
 import testonly.SecurityProbeController;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
@@ -37,7 +37,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({SecurityConfig.class, SecurityConfigTest.TestBeans.class, SecurityProbeController.class})
 @TestPropertySource(properties = {
         "bidpulse.console.enabled=true",
-        "bidpulse.auth.secret=test-secret-please-change-me-32-bytes",
         "bidpulse.auth.users.admin.password=admin-pass",
         "bidpulse.auth.users.admin.role=ADMIN",
         "bidpulse.auth.users.operator.password=operator-pass",
@@ -51,7 +50,7 @@ class SecurityConfigTest {
     private MockMvc mockMvc;
     @Autowired
     private ObjectMapper objectMapper;
-    @MockBean
+    @MockitoBean
     private AuditService auditService;
 
     @Test
@@ -138,7 +137,7 @@ class SecurityConfigTest {
                         .content("{\"username\":\"" + username + "\",\"password\":\"" + password + "\"}"))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
-        String token = objectMapper.readTree(body).path("data").path("token").asText();
+        String token = objectMapper.readTree(body).path("data").path("accessToken").asString();
         return "Bearer " + token;
     }
 
@@ -147,7 +146,6 @@ class SecurityConfigTest {
         @Bean
         BidPulseProperties bidPulseProperties() {
             BidPulseProperties props = new BidPulseProperties();
-            props.getAuth().setSecret("test-secret-please-change-me-32-bytes");
             Map<String, BidPulseProperties.AuthUser> users = new LinkedHashMap<>();
             users.put("admin", user("admin-pass", "ADMIN"));
             users.put("operator", user("operator-pass", "OPERATOR"));
@@ -157,8 +155,13 @@ class SecurityConfigTest {
         }
 
         @Bean
-        AuthService authService(BidPulseProperties props, ObjectMapper mapper) {
-            return new AuthService(props, mapper);
+        RefreshTokenStore refreshTokenStore() {
+            return new AuthServiceTest.InMemoryRefreshTokenStore();
+        }
+
+        @Bean
+        AuthService authService(BidPulseProperties props, ObjectMapper mapper, RefreshTokenStore store) {
+            return new AuthService(props, mapper, store);
         }
 
         @Bean

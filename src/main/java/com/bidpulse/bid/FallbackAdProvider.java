@@ -1,6 +1,6 @@
 package com.bidpulse.bid;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.bidpulse.entity.Ad;
 import lombok.extern.slf4j.Slf4j;
 import com.bidpulse.config.BidPulseProperties;

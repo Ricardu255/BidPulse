@@ -14,7 +14,8 @@ import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.Header;
-import org.springframework.boot.autoconfigure.kafka.KafkaProperties;
+import org.springframework.boot.kafka.autoconfigure.KafkaConfigBuilder;
+import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -56,7 +57,7 @@ public class DltQueryService {
         int cap = Math.max(1, Math.min(limit, MAX_LIMIT));
         String topic = props.getKafka().getDltTopic();
 
-        Map<String, Object> conf = new HashMap<>(kafkaProperties.buildConsumerProperties(null));
+        Map<String, Object> conf = new HashMap<>(KafkaConfigBuilder.of(kafkaProperties).consumer().build());
         // assign 模式下不会用 group 提交位点，但 Kafka 仍要求一个 group.id
         conf.put(ConsumerConfig.GROUP_ID_CONFIG, "console-dlt-browser");
         conf.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);

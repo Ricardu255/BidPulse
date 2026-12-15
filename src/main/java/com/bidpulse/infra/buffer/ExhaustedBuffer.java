@@ -7,18 +7,14 @@ import org.springframework.beans.factory.InitializingBean;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * M9 · 「广告预算耗尽」状态回写缓冲。
  *
  * <p><b>职责</b>：承接竞价主链路在计费相位结束后投递的「余额不足」广告 id，
- * 由一条常驻后台线程攒批后一次性 {@code UPDATE ad SET status = 3 WHERE id IN (...)}，
+ * 由 {@link BatchedFlusher} 攒批后一次性 {@code UPDATE ad SET status = 3 WHERE id IN (...)}，
  * 把 N 次数据库往返压成 1 次。
  *
  * <p><b>为什么不用同步逐条写</b>：{@code status = 3} 只是<b>检索优化</b>，不是正确性依赖——
@@ -31,13 +27,13 @@ import java.util.concurrent.atomic.AtomicLong;
  * 往返（亚毫秒级），业务后果为零；而逐条 UPDATE 的成本是每次一个网络往返 + 一次 redo fsync
  * + 一次连接借还，是真实的数据库压力。用一个几乎无代价的延迟换掉 N 倍写入压力，是划算的。
  *
- * <p><b>队列满的处理</b>：{@link ArrayBlockingQueue} 有界（{@code QUEUE_CAP}），
- * 满了 {@code offer()} 返回 false，直接丢弃，<b>绝不阻塞、绝不抛异常</b>。
+ * <p><b>队列满的处理</b>：队列有界（{@code QUEUE_CAP}），满时直接丢弃，<b>绝不阻塞、绝不抛异常</b>。
  * 丢弃的后果仅是「该广告下次请求时还会被查到、再判一次余额不足」，可自愈。
  *
- * <p><b>与 {@link BidDetailBuffer} 的分工</b>：两者都是「可丢数据 + 本地队列 + 后台批量落库」，
- * 区别只在本类攒批窗口更短（50ms vs 200ms）、批次更小（100 vs 500）——因为状态回写
- * 虽不要求实时，但希望尽快生效以早日减少无效检索。
+ * <p><b>与 {@link BidDetailBuffer} 的分工</b>：两者都套同一个 {@link BatchedFlusher} 骨架，
+ * 参数不同——本类攒批窗口更短（50ms vs 200ms）、批次更小（100 vs 500），且批内按 adId 去重
+ * （同一批 IN 列表出现重复 id 浪费 SQL 长度）；因为状态回写虽不要求实时，
+ * 但希望尽快生效以早日减少无效检索。
  */
 @Slf4j
 @Component
@@ -52,36 +48,27 @@ public class ExhaustedBuffer implements InitializingBean, DisposableBean {
 
     private final AdMapper adMapper;
 
-    private final ArrayBlockingQueue<Long> queue = new ArrayBlockingQueue<>(QUEUE_CAP);
-    private final Thread flusher;
+    private final BatchedFlusher<Long> flusher;
 
-    /** 停止信号：destroy() 置 false，让后台线程自行退出 */
-    private volatile boolean running = true;
-
-    /** 因队列满被丢弃的 id 计数 */
-    private final AtomicLong dropped = new AtomicLong(0);
-    /** 真正由 status=1 翻成 3 的行数（重复投递的 id 第二次不计入） */
-    private final AtomicLong flushed = new AtomicLong(0);
+    /** 因队列满被丢弃的 id 计数之外，骨架还统计入队即丢的量；本计数只记「真正由 1 翻 3」的行数 */
+    private final AtomicLong flipped = new AtomicLong(0);
 
     public ExhaustedBuffer(AdMapper adMapper) {
         this.adMapper = adMapper;
-        this.flusher = new Thread(this::loop, "ad-exhausted-flusher");
-        this.flusher.setDaemon(true);
+        // dedupWithinBatch=true：同一批内重复的 adId 自动去重（多请求可能命中同一广告），
+        // 避免 IN 列表里出现重复 id 浪费 SQL 长度，同时保持插入顺序便于排查
+        this.flusher = new BatchedFlusher<>("ad-exhausted-flusher", QUEUE_CAP, BATCH_SIZE, FLUSH_MS,
+                true, this::flush);
     }
 
     @Override
     public void afterPropertiesSet() {
-        this.flusher.start();
+        flusher.start();
     }
 
     @Override
     public void destroy() {
-        running = false;
-        flusher.interrupt();
-        // 退出前尽力把残余 id 刷完（分批，避免一次 IN 过长）
-        while (!queue.isEmpty()) {
-            drainUpTo(BATCH_SIZE);
-        }
+        flusher.shutdown();
     }
 
     /**
@@ -92,106 +79,22 @@ public class ExhaustedBuffer implements InitializingBean, DisposableBean {
      * 就会把大批正常广告永久标成耗尽。
      */
     public void enqueue(Long adId) {
-        if (!queue.offer(adId)) {
-            long d = dropped.incrementAndGet();
-            if (d % 1000 == 1) {
-                log.warn("ad.status 回写队列已满(容量{})，丢弃 id={}，累计 dropped={}", QUEUE_CAP, adId, d);
-            }
-        }
+        flusher.enqueue(adId);
     }
 
     /** 暴露给 Actuator / 脚本观测的计数 */
     public long droppedTotal() {
-        return dropped.get();
+        return flusher.droppedTotal();
     }
 
+    /** 「真正由 status=1 翻成 3」的行数：已是 3（或已删除、已下架）的 id 不计入 */
     public long flushedTotal() {
-        return flushed.get();
+        return flipped.get();
     }
 
-    /**
-     * 后台刷盘线程主循环：攒批上限 + 停留预算。
-     * 取到第一条后进入「攒批窗口」：尽量凑满 {@code BATCH_SIZE}，但自第一条起总停留
-     * 不超过 {@code FLUSH_MS}，二者先到者触发 flush。
-     */
-    private void loop() {
-        // 用 LinkedHashSet 作批次容器：同一批内重复的 adId 自动去重（多请求可能命中同一广告），
-        // 避免 IN 列表里出现重复 id 浪费 SQL 长度，同时保持插入顺序便于排查
-        Set<Long> batch = new LinkedHashSet<>(BATCH_SIZE);
-        while (running) {
-            try {
-                // 1) 空闲等待第一条：最多 FLUSH_MS 没数据就继续等（空闲心跳）
-                Long first = queue.poll(FLUSH_MS, TimeUnit.MILLISECONDS);
-                if (first == null) {
-                    if (!batch.isEmpty()) {          // 防御性：刷掉残留（正常不会进这里）
-                        flush(batch);
-                        batch.clear();
-                    }
-                    continue;
-                }
-                batch.add(first);
-
-                // 2) 把队列里立即可用的尽量捞过来（突发流量下直接凑满一批）
-                queue.drainTo(batch, BATCH_SIZE - batch.size());
-                if (batch.size() >= BATCH_SIZE) {
-                    flush(batch);
-                    batch.clear();
-                    continue;
-                }
-
-                // 3) 没满：在剩余停留预算内继续等数据顶满。
-                //    以 FLUSH_MS 作为「自第一条起算」的总预算，而非每条都续期，
-                //    否则低流量下每来一条就把等待再拖 50ms，永远刷不出去。
-                long deadline = System.nanoTime() + FLUSH_MS * 1_000_000L;
-                while (batch.size() < BATCH_SIZE) {
-                    long remain = deadline - System.nanoTime();
-                    if (remain <= 0) break;
-                    Long next = queue.poll(remain, TimeUnit.NANOSECONDS);
-                    if (next == null) break;
-                    batch.add(next);
-                }
-                flush(batch);
-                batch.clear();
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                break;
-            } catch (Exception e) {
-                log.error("ad-exhausted-flusher 异常: {}", e.getMessage());
-                batch.clear();                        // 清空本批，避免坏数据反复刷导致卡死
-            }
-        }
-        // 线程退出：把残余全部刷完
-        if (!batch.isEmpty()) {
-            flush(batch);
-            batch.clear();
-        }
-        while (!queue.isEmpty()) {
-            drainUpTo(BATCH_SIZE);
-        }
-    }
-
-    /** 从队列取出至多 max 条并批量落库 */
-    private void drainUpTo(int max) {
-        List<Long> tmp = new ArrayList<>(max);
-        queue.drainTo(tmp, max);
-        if (!tmp.isEmpty()) {
-            Set<Long> batch = new LinkedHashSet<>(tmp);
-            flush(batch);
-        }
-    }
-
-    private void flush(Set<Long> batch) {
-        int n = batch.size();
-        if (n == 0) {
-            return;
-        }
-        try {
-            int rows = adMapper.markExhaustedBatch(new ArrayList<>(batch));
-            flushed.addAndGet(rows);
-        } catch (Exception e) {
-            // 回写失败：丢弃本批（可丢数据），记录但不影响主链路，也不重试
-            // （下次对该广告的请求会再判一次余额不足并重新投递，天然自愈）
-            log.error("批量回写 ad.status 失败（丢弃本批 {} 条）: {}", n, e.getMessage());
-        }
+    /** 批量回写动作：返回值是实际翻转的行数；失败抛给骨架（记日志 + 丢本批，天然自愈） */
+    private void flush(List<Long> batch) {
+        int rows = adMapper.markExhaustedBatch(new ArrayList<>(batch));
+        flipped.addAndGet(rows);
     }
 }
