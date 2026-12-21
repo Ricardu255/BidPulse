@@ -82,11 +82,18 @@ public class ConsoleAuthController {
                                     HttpServletRequest http) {
         try {
             authService.logout(request.refreshToken());
-        } finally {
+        } catch (BizException e) {
             // 注销动作本身必须留审计；令牌无效也记一次（可能是在重放/探测）
             auditService.record("unknown", "ANONYMOUS", "LOGOUT", http.getRequestURI(),
-                    200, AuditService.clientIp(http), null);
+                    e.getStatus(), AuditService.clientIp(http), null);
+            throw e;
+        } catch (RuntimeException e) {
+            auditService.record("unknown", "ANONYMOUS", "LOGOUT", http.getRequestURI(),
+                    500, AuditService.clientIp(http), null);
+            throw e;
         }
+        auditService.record("unknown", "ANONYMOUS", "LOGOUT", http.getRequestURI(),
+                200, AuditService.clientIp(http), null);
         return ApiResponse.ok(null);
     }
 

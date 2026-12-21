@@ -14,6 +14,7 @@ import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -141,8 +142,27 @@ class ConsoleOverviewServiceTest {
 
         org.mockito.ArgumentCaptor<Object[]> args =
                 org.mockito.ArgumentCaptor.forClass(Object[].class);
-        verify(plain).query(any(String.class), any(RowMapper.class), args.capture());
+        org.mockito.ArgumentCaptor<String> sqlCaptor =
+                org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(plain).query(sqlCaptor.capture(), any(RowMapper.class), args.capture());
         assertEquals(50, args.getValue()[0]);
+        assertTrue(sqlCaptor.getValue().contains("(has_ad = 1 AND pay_price IS NULL) AS fallback"),
+                "最近竞价的兜底标记应基于计费口径，而不是硬编码兜底广告 ID");
+    }
+
+    @Test
+    @DisplayName("兜底统计按计费口径判定，不依赖兜底广告 ID")
+    void overview_fallbackCountsUseBillingRuleNotAdId() {
+        service.overview();
+
+        List<String> fallbackSqls = jdbc.sqls.stream()
+                .filter(sql -> sql.contains("AS fallback"))
+                .toList();
+        assertEquals(2, fallbackSqls.size(), "请求数与趋势都应统计兜底数");
+        for (String sql : fallbackSqls) {
+            assertTrue(sql.contains("has_ad = 1 AND pay_price IS NULL"), "兜底统计 SQL: " + sql);
+            assertFalse(sql.contains("ad_id = ?"), "不应再绑定具体兜底广告 ID: " + sql);
+        }
     }
 
     /**
@@ -151,6 +171,7 @@ class ConsoleOverviewServiceTest {
     private static final class FakeJdbc extends JdbcTemplate {
 
         private final BooleanSupplier insideTx;
+        private final List<String> sqls = new ArrayList<>();
         private int reads;
         private boolean failOnBidLog;
 
@@ -158,8 +179,9 @@ class ConsoleOverviewServiceTest {
             this.insideTx = insideTx;
         }
 
-        private void record() {
+        private void record(String sql) {
             reads++;
+            sqls.add(sql);
             assertTrue(insideTx.getAsBoolean(), "数据库查询必须在快照事务内执行");
         }
 
@@ -173,7 +195,7 @@ class ConsoleOverviewServiceTest {
         @Override
         @SuppressWarnings("unchecked")
         public <T> T queryForObject(String sql, RowMapper<T> rowMapper, Object... args) {
-            record();
+            record(sql);
             if (sql.contains("FROM bid_log")) {
                 if (failOnBidLog) {
                     throw new IllegalStateException("simulated db failure");
@@ -189,7 +211,7 @@ class ConsoleOverviewServiceTest {
         @Override
         @SuppressWarnings("unchecked")
         public <T> T queryForObject(String sql, Class<T> requiredType, Object... args) {
-            record();
+            record(sql);
             if (sql.contains("FROM billing_event")) {
                 return (T) new BigDecimal("12.34");
             }
@@ -199,7 +221,7 @@ class ConsoleOverviewServiceTest {
         @Override
         @SuppressWarnings("unchecked")
         public <T> List<T> queryForList(String sql, Class<T> elementType, Object... args) {
-            record();
+            record(sql);
             if (sql.contains("cost_ms")) {
                 return (List<T>) List.of(40, 50);
             }
@@ -209,7 +231,7 @@ class ConsoleOverviewServiceTest {
         @Override
         @SuppressWarnings("unchecked")
         public <T> List<T> query(String sql, RowMapper<T> rowMapper, Object... args) {
-            record();
+            record(sql);
             if (sql.contains("DATE_FORMAT(bid_at")) {
                 return (List<T>) List.of(new TrendPoint("10:00", 10, 2));
             }

@@ -13,7 +13,7 @@
 --   tools/init-it-db.sh
 --
 -- 结构说明：
---   本文件整合 M0 核心业务表 + M6 旁路消费表，共 8 张业务表 + 1 张迁移记录表。
+--   本文件整合 M0 核心业务表 + M6 旁路消费表 + Outbox 表，共 9 张业务表 + 1 张迁移记录表。
 --   原 schema.sql / m6-counter-schema.sql 对 billing_event、bid_stat_hourly
 --   存在双重定义且结构冲突（schema.sql 版本与消费代码不匹配，会导致
 --   BillingReconConsumer / HourlyPreaggConsumer 报 bad SQL grammar）。
@@ -224,6 +224,11 @@ CREATE TABLE audit_log (
   KEY idx_audit_created (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='控制台与管理端写操作审计';
 
+-- ---------------------------------------------------------------------
+-- 9. bid_event_outbox · 竞价事件 Outbox（先落库后投递，Kafka 故障不丢账）
+--    中继按 id 升序发送，broker 确认后删除；event_id 唯一键挡住重复入箱。
+-- ---------------------------------------------------------------------
+DROP TABLE IF EXISTS bid_event_outbox;
 CREATE TABLE bid_event_outbox (
   id         BIGINT       NOT NULL AUTO_INCREMENT COMMENT '自增主键；中继按 id 升序投递，保持同分区事件有序',
   event_id   VARCHAR(64)  NOT NULL COMMENT '竞价事件 ID；与消费端 processed_event 幂等键一致',

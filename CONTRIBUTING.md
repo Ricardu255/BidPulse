@@ -55,8 +55,8 @@ BIDPULSE_IT=true mvn verify -Pfull-tests
 - **JaCoCo**：整体行覆盖 ≥68%、分支 ≥18%；核心包 `bid` ≥70%、`infra.redis` ≥75%、
   `infra.kafka` ≥80%。报告在 `target/site/jacoco/index.html`。
   阈值按全量测试基线设定，单跑 `mvn test` 不会触发 check。
-- **SpotBugs**（Medium）：排除 Spring 注入/DTO 共享引用的系统性误报与 prod 启动守卫后，
-  其余真实缺陷直接失败。报告在 `target/spotbugsXml.xml`。
+- **SpotBugs**（High，阈值见 `pom.xml`）：排除 Spring 注入/DTO 共享引用的系统性误报与 prod 启动守卫后，
+  其余高优先级真实缺陷直接失败。报告在 `target/spotbugsXml.xml`。
 
 ### 前端
 
@@ -119,8 +119,8 @@ admin/ auth/ audit/    管理端、身份、审计
 控制台的 POST / PUT / DELETE 必须同时满足：
 
 1. 调用 `requireWrite()`（OPERATOR / ADMIN 才放行），拒绝事件写入审计；
-2. 接收可选的 `Idempotency-Key`，通过 `IdempotencyService` 做 Redis `SET NX PX`；
-   重复请求返回 409，失败不释放 key；
+2. 危险的运维写接口（DLT 重放、对账、暂停/恢复消费）还要接收可选的 `Idempotency-Key`，
+   通过 `IdempotencyService` 做 Redis `SET NX PX`；重复请求返回 409，失败不释放 key；
 3. 写操作落在 `console.command`，读写都走审计；
 4. controller 只做 HTTP 契约，SQL 放在 `console.query` / `console.command`；
 5. 只读查询使用 `consoleReadJdbcTemplate`，不要占用主连接池。

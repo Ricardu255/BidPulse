@@ -33,12 +33,12 @@ const fallbackPercent = computed(() => `${((overview.value?.fallbackRate ?? 0) *
 
 function resultLabel(row: RecentBidView): string {
   if (!row.hasAd) return '空广告'
-  return row.adId === FALLBACK_AD_ID ? '兜底' : '胜出'
+  return row.fallback ? '兜底' : '胜出'
 }
 
 function resultType(row: RecentBidView): 'success' | 'warning' | 'info' {
   if (!row.hasAd) return 'info'
-  return row.adId === FALLBACK_AD_ID ? 'warning' : 'success'
+  return row.fallback ? 'warning' : 'success'
 }
 
 function shortId(value: string): string {
@@ -251,7 +251,7 @@ onMounted(refresh)
       </div>
       <p class="hint">
         明细由本地队列异步落库，可能有约 200ms 延迟。结果中的“兜底”表示这次请求没有可投放广告
-        （无候选 / 预算耗尽 / 依赖故障 / 超时），系统返回固定广告 ID {{ FALLBACK_AD_ID }} 的保底广告；
+        （无候选 / 预算耗尽 / 依赖故障 / 超时），系统返回保底广告（默认 ID {{ FALLBACK_AD_ID }}，可在 Redis fallback:ad 配置）；
         它的出价是配置值，payPrice 为“—”表示不计费。
       </p>
     </el-card>

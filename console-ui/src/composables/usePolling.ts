@@ -64,6 +64,7 @@ export function createPollingController(task: PollingTask, intervalMs: number): 
   let timer: ReturnType<typeof setInterval> | undefined
   let scheduledInFlight = false
   let scheduledStartedAt = 0
+  let scheduledToken = 0
   let seq = 0
 
   /**
@@ -99,11 +100,11 @@ export function createPollingController(task: PollingTask, intervalMs: number): 
 
     const mySeq = ++seq
     const isCurrent = (): boolean => mySeq === seq
-    let ownsScheduled = false
+    let scheduledOwnedToken = 0
     if (scheduled) {
       scheduledInFlight = true
       scheduledStartedAt = Date.now()
-      ownsScheduled = true
+      scheduledOwnedToken = ++scheduledToken
     }
 
     try {
@@ -118,8 +119,12 @@ export function createPollingController(task: PollingTask, intervalMs: number): 
     } catch (e) {
       if (isCurrent()) markFailed(e)
     } finally {
-      // 只有仍持有这一轮标记的调用才能清除；被「放行」后的新一轮有自己的 mySeq
-      if (ownsScheduled && mySeq === seq) scheduledInFlight = false
+      // 只释放「本轮自己持有」的标记。不能用 mySeq === seq 判断：手动刷新与定时刷新
+      // 重叠时会递增 seq，但定时轮仍然需要释放 scheduledInFlight，否则自动刷新会被
+      // 挡到 5 分钟悬挂超时。独立 token 用来区分悬挂放行后新启动的一轮。
+      if (scheduledOwnedToken !== 0 && scheduledOwnedToken === scheduledToken) {
+        scheduledInFlight = false
+      }
     }
   }
 

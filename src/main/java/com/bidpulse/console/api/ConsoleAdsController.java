@@ -74,8 +74,8 @@ public class ConsoleAdsController {
     }
 
     /**
-     * 只调日预算：读取现有广告拼一个全量更新请求，targets 传 null 表示不动定向。
-     * 日预算变化会由 {@link AdAdminService#update} 在事务提交后同步到当天 Redis。
+     * 只调日预算：走 {@link AdAdminService#updateDailyBudget} 单列更新，不整行回写，
+     * 避免与编辑广告的并发请求互相覆盖；事务提交后同步重算当天 Redis 余额。
      */
     @PutMapping("/{id}/budget")
     public ApiResponse<Map<String, Object>> updateBudget(@PathVariable Long id,

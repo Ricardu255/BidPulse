@@ -3,9 +3,13 @@ package com.bidpulse.console.api;
 import com.bidpulse.admin.AdAdminService;
 import com.bidpulse.api.BizException;
 import com.bidpulse.api.dto.AdUpsertRequest;
+import com.bidpulse.api.dto.BidRequest;
+import com.bidpulse.bid.BidService;
 import com.bidpulse.config.BidPulseProperties;
 import com.bidpulse.console.command.DltReplayAdminService;
 import com.bidpulse.console.command.IdempotencyService;
+import com.bidpulse.console.query.ConsoleBidTraceService;
+import com.bidpulse.console.query.ConsoleOverviewService;
 import com.bidpulse.console.query.DltQueryService;
 import com.bidpulse.infra.kafka.KafkaLagQueryService;
 import com.bidpulse.job.BudgetReconJob;
@@ -54,12 +58,19 @@ class ConsoleWriteGateTest {
     private KafkaListenerEndpointRegistry registry;
     @Mock
     private IdempotencyService idempotencyService;
+    @Mock
+    private BidService bidService;
+    @Mock
+    private ConsoleOverviewService overviewService;
+    @Mock
+    private ConsoleBidTraceService bidTraceService;
 
     private BidPulseProperties props;
     private ConsoleAdsController ads;
     private ConsoleOpsController ops;
     private ConsoleKafkaController kafka;
     private ConsoleExperimentsController experiments;
+    private ConsoleBidController bids;
 
     @BeforeEach
     void setUp() {
@@ -70,6 +81,14 @@ class ConsoleWriteGateTest {
                 dltReplayJob, budgetReconJob, reconReportStore, props, idempotencyService);
         kafka = new ConsoleKafkaController(kafkaLagQueryService, registry, props, idempotencyService);
         experiments = new ConsoleExperimentsController(props);
+        bids = new ConsoleBidController(bidService, overviewService, bidTraceService, props);
+    }
+
+    @Test
+    @DisplayName("控制台竞价在写开关关闭时 403 且不触达竞价链路")
+    void consoleBidForbidden() {
+        assertForbidden(() -> bids.bid(new BidRequest()));
+        verifyNoInteractions(bidService);
     }
 
     @Test

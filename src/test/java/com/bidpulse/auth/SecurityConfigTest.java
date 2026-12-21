@@ -100,13 +100,18 @@ class SecurityConfigTest {
     }
 
     @Test
-    @DisplayName("ADMIN 才能写 /admin/** 和读审计，VIEWER 均 403")
+    @DisplayName("ADMIN 才能写 /admin/** 和读审计，VIEWER 与 OPERATOR 写均 403")
     void adminEndpointsRequireAdmin() throws Exception {
         String viewer = token("viewer", "viewer-pass");
+        String operator = token("operator", "operator-pass");
         String admin = token("admin", "admin-pass");
 
         mockMvc.perform(put("/admin/probe").header("Authorization", viewer))
                 .andExpect(status().isForbidden());
+        mockMvc.perform(put("/admin/probe").header("Authorization", operator))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/admin/probe").header("Authorization", operator))
+                .andExpect(status().isOk());
         mockMvc.perform(put("/admin/probe").header("Authorization", admin))
                 .andExpect(status().isOk());
 
@@ -114,6 +119,29 @@ class SecurityConfigTest {
                 .andExpect(status().isForbidden());
         mockMvc.perform(get("/console-api/v1/audit").header("Authorization", admin))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("未显式声明的路径默认拒绝：匿名 401，已登录 403")
+    void unknownPathIsDeniedByDefault() throws Exception {
+        mockMvc.perform(get("/not-exists"))
+                .andExpect(status().isUnauthorized());
+
+        String viewer = token("viewer", "viewer-pass");
+        mockMvc.perform(get("/not-exists").header("Authorization", viewer))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("注销失败按真实状态码写审计")
+    void failedLogoutIsAuditedWithActualStatus() throws Exception {
+        mockMvc.perform(post("/console-api/v1/auth/logout")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refreshToken\":\"not-a-valid-token\"}"))
+                .andExpect(status().isUnauthorized());
+
+        verify(auditService).record(eq("unknown"), eq("ANONYMOUS"), eq("LOGOUT"),
+                eq("/console-api/v1/auth/logout"), eq(401), anyString(), isNull());
     }
 
     @Test

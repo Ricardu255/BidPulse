@@ -59,10 +59,12 @@ describe('mock api', () => {
     expect(trace.timings.totalMs).toBeGreaterThan(0)
   })
 
-  it('marks which recent bids have a trace', async () => {
+  it('marks which recent bids have a trace and fallback flag', async () => {
     const { mockRecentBids } = await import('./mocks')
     const rows = await mockRecentBids(10)
     expect(rows.every((row) => typeof row.hasTrace === 'boolean')).toBe(true)
     expect(rows.some((row) => row.hasTrace)).toBe(true)
+    expect(rows.every((row) => typeof row.fallback === 'boolean')).toBe(true)
+    expect(rows.some((row) => row.fallback)).toBe(true)
   })
 })

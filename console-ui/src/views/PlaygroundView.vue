@@ -225,7 +225,7 @@ onMounted(() => {
         :closable="false"
         show-icon
         title="没有可投放的真实广告，已返回兜底广告"
-        :description="`兜底广告的广告 ID 为 ${FALLBACK_AD_ID}，不是广告主投放；出价只是配置值，成交价为空，不计费。`"
+        :description="`兜底广告（默认 ID ${FALLBACK_AD_ID}，可在 Redis fallback:ad 配置）不是广告主投放；出价只是配置值，成交价为空，不计费。`"
       />
 
       <el-divider content-position="left">决策轨迹</el-divider>

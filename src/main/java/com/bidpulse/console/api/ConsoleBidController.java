@@ -1,9 +1,11 @@
 package com.bidpulse.console.api;
 
 import com.bidpulse.api.ApiResponse;
+import com.bidpulse.api.BizException;
 import com.bidpulse.api.dto.BidRequest;
 import com.bidpulse.api.dto.BidTrace;
 import com.bidpulse.bid.BidService;
+import com.bidpulse.config.BidPulseProperties;
 import com.bidpulse.console.dto.RecentBidView;
 import com.bidpulse.console.query.ConsoleBidTraceService;
 import com.bidpulse.console.query.ConsoleOverviewService;
@@ -35,13 +37,17 @@ public class ConsoleBidController {
     private final BidService bidService;
     private final ConsoleOverviewService overviewService;
     private final ConsoleBidTraceService bidTraceService;
+    private final BidPulseProperties props;
 
     /**
      * 控制台竞价：与外部 {@code /bid} 走同一条链路，但采集决策轨迹。
      * 轨迹随应答返回一份，同时异步落 {@code bid_log.trace_json} 供事后回看。
+     *
+     * <p>会真实扣减 Redis 预算并写 Outbox/明细，因此同样受 {@code allow-write} 写开关约束。
      */
     @PostMapping("/bids")
     public ApiResponse<BidRequest.Result> bid(@Valid @RequestBody BidRequest req) {
+        requireWrite();
         long start = System.nanoTime();
         BidRequest.Result result = bidService.bid(req, true);
 
@@ -63,5 +69,11 @@ public class ConsoleBidController {
     @GetMapping("/bids/{requestId}/trace")
     public ApiResponse<BidTrace> trace(@PathVariable String requestId) {
         return ApiResponse.ok(bidTraceService.trace(requestId));
+    }
+
+    private void requireWrite() {
+        if (!props.getConsole().isAllowWrite()) {
+            throw BizException.forbidden("控制台写操作已关闭（bidpulse.console.allow-write=false）");
+        }
     }
 }

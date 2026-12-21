@@ -19,9 +19,9 @@ const visible = defineModel<boolean>({ required: true })
         </section>
 
         <section class="help-section">
-          <h3>“兜底 {{ FALLBACK_AD_ID }}”是什么意思？</h3>
-          <p>当没有可投放广告（无候选、预算耗尽、依赖故障或超时）时，系统不会返回空广告，而是返回一条固定的
-            保底广告的广告 ID 是 {{ FALLBACK_AD_ID }}。它的出价只是配置值，成交价显示“—”表示不计费；请求结果标记为“兜底”，
+          <h3>“兜底广告”是什么意思？</h3>
+          <p>当没有可投放广告（无候选、预算耗尽、依赖故障或超时）时，系统不会返回空广告，而是返回一条
+            保底广告（默认广告 ID 为 {{ FALLBACK_AD_ID }}，可在 Redis fallback:ad 配置）。它的出价只是配置值，成交价显示“—”表示不计费；请求结果标记为“兜底”，
             priceMode=2。</p>
         </section>
 
@@ -40,7 +40,7 @@ const visible = defineModel<boolean>({ required: true })
         <section class="help-section">
           <h3>4. 预算与频次：查广告和用户状态</h3>
           <p>输入广告 ID 查当天剩余预算、已消耗与有效期；输入用户 ID 查当前小时已经成交几次。页面只读，不会改预算。
-            演示数据可用广告 ID <strong>110</strong>；兜底广告 <strong>{{ FALLBACK_AD_ID }}</strong> 不在 ad 表里，所以查不到是正常的。</p>
+            演示数据可用广告 ID <strong>110</strong>；默认兜底广告 <strong>{{ FALLBACK_AD_ID }}</strong> 不在 ad 表里，所以查不到是正常的。</p>
         </section>
 
         <section class="help-section">
@@ -66,7 +66,7 @@ const visible = defineModel<boolean>({ required: true })
             <dt>二价</dt><dd>成交价 = min(胜出价, 次高有效出价 + 0.01 元)。</dd>
             <dt>预算</dt><dd>按「广告 × 天」存在 Redis 的剩余额度，扣减前校验，成功后累计消耗。</dd>
             <dt>频次</dt><dd>按「用户 × 广告 × 自然小时」计数，超限只跳过候选，不扣费、不标耗尽。</dd>
-            <dt>兜底 / {{ FALLBACK_AD_ID }}</dt><dd>没有可投放真实广告时的保底广告；固定广告 ID 为 {{ FALLBACK_AD_ID }}，成交价为空，不计费。</dd>
+            <dt>兜底广告</dt><dd>没有可投放真实广告时的保底广告；默认广告 ID 为 {{ FALLBACK_AD_ID }}（可在 Redis fallback:ad 配置），成交价为空，不计费。</dd>
             <dt>计费方式</dt><dd>0 一价、1 二价、2 兜底。</dd>
             <dt>竞价明细</dt><dd>每次竞价请求的结果与耗时；异步落库，可能有约 200ms 延迟。</dd>
             <dt>计费流水</dt><dd>每次成交产生的扣费事件；Kafka 异步写入，是预算重建与对账的依据。</dd>

@@ -151,6 +151,8 @@ export interface RecentBidView {
   winBid: number | null
   payPrice: number | null
   hasAd: boolean
+  /** 是否返回兜底广告（由后端按计费口径判定，不依赖兜底广告 ID） */
+  fallback: boolean
   costMs: number
   bidAt: string
   /** 是否落有决策轨迹（仅控制台发起的竞价） */
