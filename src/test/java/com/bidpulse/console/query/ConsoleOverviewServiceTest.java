@@ -2,11 +2,11 @@ package com.bidpulse.console.query;
 
 import com.bidpulse.console.dto.OverviewView;
 import com.bidpulse.console.dto.TrendPoint;
+import com.bidpulse.infra.health.HealthStatusProvider;
 import com.bidpulse.infra.kafka.KafkaLagQueryService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.health.actuate.endpoint.HealthEndpoint;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.transaction.TransactionStatus;
@@ -43,7 +43,7 @@ class ConsoleOverviewServiceTest {
     private FakeJdbc jdbc;
     private TransactionTemplate snapshotTx;
     private KafkaLagQueryService kafkaLag;
-    private HealthEndpoint healthEndpoint;
+    private HealthStatusProvider healthStatusProvider;
     private BreakerStatusProvider breakerStatusProvider;
     private ConsoleOverviewService service;
 
@@ -61,12 +61,13 @@ class ConsoleOverviewServiceTest {
             }
         });
         kafkaLag = mock(KafkaLagQueryService.class);
-        healthEndpoint = mock(HealthEndpoint.class);
+        healthStatusProvider = mock(HealthStatusProvider.class);
+        when(healthStatusProvider.snapshot()).thenReturn(HealthStatusProvider.HealthSnapshot.unknown());
         breakerStatusProvider = mock(BreakerStatusProvider.class);
         when(breakerStatusProvider.states())
                 .thenReturn(Map.of("dbBreaker", "CLOSED", "redisBreaker", "CLOSED"));
         service = new ConsoleOverviewService(
-                jdbc, snapshotTx, kafkaLag, healthEndpoint, breakerStatusProvider);
+                jdbc, snapshotTx, kafkaLag, healthStatusProvider, breakerStatusProvider);
     }
 
     @Test
@@ -76,9 +77,9 @@ class ConsoleOverviewServiceTest {
             assertFalse(insideTx.get(), "Kafka lag 不应占用只读事务");
             return 7L;
         });
-        when(healthEndpoint.health()).thenAnswer(invocation -> {
+        when(healthStatusProvider.snapshot()).thenAnswer(invocation -> {
             assertFalse(insideTx.get(), "健康检查不应占用只读事务");
-            return null;
+            return HealthStatusProvider.HealthSnapshot.unknown();
         });
 
         OverviewView view = service.overview();
@@ -136,7 +137,7 @@ class ConsoleOverviewServiceTest {
         when(plain.query(any(String.class), any(RowMapper.class), any(Object[].class)))
                 .thenReturn(List.of());
         ConsoleOverviewService readOnly = new ConsoleOverviewService(
-                plain, snapshotTx, kafkaLag, healthEndpoint, breakerStatusProvider);
+                plain, snapshotTx, kafkaLag, healthStatusProvider, breakerStatusProvider);
 
         assertTrue(readOnly.recentBids(999).isEmpty());
 

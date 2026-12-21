@@ -1,5 +1,6 @@
 package com.bidpulse.console.config;
 
+import com.bidpulse.config.BidPulseProperties;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.cors.CorsConfiguration;
@@ -20,7 +21,7 @@ class ConsoleCorsConfigTest {
     @DisplayName("放行 localhost/127.0.0.1 并允许 PUT 预检")
     void registersOriginsAndPutMethod() {
         CapturingCorsRegistry registry = new CapturingCorsRegistry();
-        new ConsoleCorsConfig("http://localhost:5173, http://127.0.0.1:5173")
+        new ConsoleCorsConfig(propsWithOrigins("http://localhost:5173, http://127.0.0.1:5173"))
                 .addCorsMappings(registry);
 
         CorsConfiguration config = registry.configs().get("/console-api/**");
@@ -36,10 +37,16 @@ class ConsoleCorsConfigTest {
     @DisplayName("空项/空白来源被忽略")
     void ignoresBlankOrigins() {
         CapturingCorsRegistry registry = new CapturingCorsRegistry();
-        new ConsoleCorsConfig("http://localhost:5173, , http://127.0.0.1:5173")
+        new ConsoleCorsConfig(propsWithOrigins("http://localhost:5173, , http://127.0.0.1:5173"))
                 .addCorsMappings(registry);
 
         assertEquals(2, registry.configs().get("/console-api/**").getAllowedOrigins().size());
+    }
+
+    private static BidPulseProperties propsWithOrigins(String origins) {
+        BidPulseProperties props = new BidPulseProperties();
+        props.getConsole().setAllowedOrigins(origins);
+        return props;
     }
 
     private static final class CapturingCorsRegistry extends CorsRegistry {

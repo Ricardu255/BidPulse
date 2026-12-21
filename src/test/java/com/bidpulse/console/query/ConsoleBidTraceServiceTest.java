@@ -1,7 +1,7 @@
 package com.bidpulse.console.query;
 
 import com.bidpulse.api.BizException;
-import com.bidpulse.api.dto.BidTrace;
+import com.bidpulse.bid.BidTrace;
 import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;

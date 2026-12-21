@@ -58,7 +58,7 @@ public class DltReplayJob {
     static final String ATTEMPT_HEADER = "x-replay-count";
 
     /** 重放专用消费组，与三个业务消费组隔离 */
-    public static final String REPLAY_GROUP = "dlt-replay";
+    public static final String REPLAY_GROUP = DltConsumerFactory.REPLAY_GROUP;
 
     /** 单次 poll 的最长阻塞时间，保证调度能在 max-duration 内及时收敛 */
     private static final Duration POLL_TIMEOUT = Duration.ofMillis(500);

@@ -1,6 +1,6 @@
 package com.bidpulse.console.config;
 
-import org.springframework.beans.factory.annotation.Value;
+import com.bidpulse.config.BidPulseProperties;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
@@ -20,9 +20,8 @@ public class ConsoleCorsConfig implements WebMvcConfigurer {
 
     private final String allowedOrigins;
 
-    public ConsoleCorsConfig(
-            @Value("${bidpulse.console.allowed-origins:http://localhost:5173,http://127.0.0.1:5173}") String allowedOrigins) {
-        this.allowedOrigins = allowedOrigins;
+    public ConsoleCorsConfig(BidPulseProperties props) {
+        this.allowedOrigins = props.getConsole().getAllowedOrigins();
     }
 
     @Override

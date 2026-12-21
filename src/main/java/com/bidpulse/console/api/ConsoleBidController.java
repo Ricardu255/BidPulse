@@ -2,9 +2,9 @@ package com.bidpulse.console.api;
 
 import com.bidpulse.api.ApiResponse;
 import com.bidpulse.api.BizException;
-import com.bidpulse.api.dto.BidRequest;
-import com.bidpulse.api.dto.BidTrace;
+import com.bidpulse.bid.BidRequest;
 import com.bidpulse.bid.BidService;
+import com.bidpulse.bid.BidTrace;
 import com.bidpulse.config.BidPulseProperties;
 import com.bidpulse.console.dto.RecentBidView;
 import com.bidpulse.console.query.ConsoleBidTraceService;

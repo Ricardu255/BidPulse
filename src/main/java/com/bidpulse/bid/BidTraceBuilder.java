@@ -1,7 +1,5 @@
 package com.bidpulse.bid;
 
-import com.bidpulse.api.dto.BidTrace;
-
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;

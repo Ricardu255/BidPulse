@@ -5,35 +5,34 @@ import com.bidpulse.api.BizException;
 import com.bidpulse.api.PageResult;
 import com.bidpulse.api.dto.AdQuery;
 import com.bidpulse.api.dto.AdUpsertRequest;
-import com.bidpulse.api.dto.BidRequest;
+import com.bidpulse.bid.BidRequest;
 import com.bidpulse.bid.BidService;
+import com.bidpulse.bid.BidTrace;
 import com.bidpulse.config.BidPulseProperties;
+import com.bidpulse.console.command.ConsoleOpsCommandService;
 import com.bidpulse.console.dto.BudgetView;
 import com.bidpulse.console.dto.DltMessageView;
 import com.bidpulse.console.dto.FrequencyView;
 import com.bidpulse.console.dto.OverviewView;
 import com.bidpulse.console.dto.TrendPoint;
-import com.bidpulse.api.dto.BidTrace;
 import com.bidpulse.console.query.ConsoleBidTraceService;
 import com.bidpulse.console.query.ConsoleDataQueryService;
+import com.bidpulse.console.query.ConsoleOpsQueryService;
 import com.bidpulse.console.query.ConsoleOverviewService;
 import com.bidpulse.console.query.ConsoleQueryService;
-import com.bidpulse.console.query.DltQueryService;
-import com.bidpulse.console.command.DltReplayAdminService;
-import com.bidpulse.console.command.IdempotencyService;
 import com.bidpulse.entity.Ad;
 import com.bidpulse.infra.persistence.AdMapper;
-import com.bidpulse.job.BudgetReconJob;
-import com.bidpulse.job.DltReplayJob;
-import com.bidpulse.job.ReconReportStore;
-import org.junit.jupiter.api.BeforeEach;
+import com.bidpulse.recon.ReconReportStore;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import com.bidpulse.audit.AuditService;
 import com.bidpulse.auth.AuthService;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -44,7 +43,6 @@ import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -65,11 +63,22 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         ConsoleDataController.class
 })
 @AutoConfigureMockMvc(addFilters = false)
+@Import(ConsoleApiTest.TestBeans.class)
 @TestPropertySource(properties = {
         "bidpulse.console.enabled=true",
         "bidpulse.console.allowed-origins=http://localhost:5173"
 })
 class ConsoleApiTest {
+
+    @TestConfiguration
+    static class TestBeans {
+        @Bean
+        BidPulseProperties bidPulseProperties() {
+            BidPulseProperties props = new BidPulseProperties();
+            props.getConsole().setAllowWrite(true);
+            return props;
+        }
+    }
 
     @Autowired
     private MockMvc mockMvc;
@@ -92,31 +101,16 @@ class ConsoleApiTest {
     private ConsoleBidTraceService bidTraceService;
 
     @MockitoBean
-    private IdempotencyService idempotencyService;
-
-    @MockitoBean
     private AdAdminService adAdminService;
 
     @MockitoBean
     private AdMapper adMapper;
 
     @MockitoBean
-    private BidPulseProperties props;
+    private ConsoleOpsQueryService opsQueryService;
 
     @MockitoBean
-    private DltQueryService dltQueryService;
-
-    @MockitoBean
-    private DltReplayAdminService dltReplayAdminService;
-
-    @MockitoBean
-    private DltReplayJob dltReplayJob;
-
-    @MockitoBean
-    private BudgetReconJob budgetReconJob;
-
-    @MockitoBean
-    private ReconReportStore reconReportStore;
+    private ConsoleOpsCommandService opsCommandService;
 
     /**
      * controller 只依赖查询服务；JdbcTemplate 与 SQL 细节由
@@ -124,13 +118,6 @@ class ConsoleApiTest {
      */
     @MockitoBean
     private ConsoleDataQueryService dataQueryService;
-
-    @BeforeEach
-    void enableConsoleWrite() {
-        BidPulseProperties.Console console = new BidPulseProperties.Console();
-        console.setAllowWrite(true);
-        when(props.getConsole()).thenReturn(console);
-    }
 
     @Test
     @DisplayName("竞价接口返回 data + wallMs，字段与前端类型一致")
@@ -197,8 +184,8 @@ class ConsoleApiTest {
     @Test
     @DisplayName("重复的 Idempotency-Key 返回 409，且不触达重放任务")
     void duplicateIdempotencyKeyReturns409() throws Exception {
-        doThrow(BizException.conflict("重复请求"))
-                .when(idempotencyService).requireFresh(eq("dlt-replay"), eq("same-key"));
+        when(opsCommandService.replayDlt(10, "same-key"))
+                .thenThrow(BizException.conflict("重复请求"));
 
         mockMvc.perform(post("/console-api/v1/dlt/replay")
                         .param("maxRecords", "10")
@@ -285,7 +272,7 @@ class ConsoleApiTest {
     @Test
     @DisplayName("DLT 浏览返回消息与重放次数")
     void dltMessagesReturnView() throws Exception {
-        when(dltQueryService.messages(20)).thenReturn(List.of(new DltMessageView(
+        when(opsQueryService.dltMessages(20)).thenReturn(List.of(new DltMessageView(
                 "bid_event.DLT", 0, 42, "110", "{\"eventId\":\"e-1\"}",
                 2, false, "2026-10-31 10:20:00", Map.of("x-replay-count", "2"))));
 
@@ -299,7 +286,7 @@ class ConsoleApiTest {
     @Test
     @DisplayName("对账状态返回最近一次结果")
     void reconReturnsLastReport() throws Exception {
-        when(reconReportStore.last()).thenReturn(new ReconReportStore.ReconReport(
+        when(opsQueryService.recon()).thenReturn(new ReconReportStore.ReconReport(
                 "2026-10-31 10:30:00", "OK", 128, 1, 2, 340, null));
 
         mockMvc.perform(get("/console-api/v1/recon"))

@@ -1,4 +1,4 @@
-package com.bidpulse.job;
+package com.bidpulse.recon;
 
 import org.springframework.stereotype.Component;
 

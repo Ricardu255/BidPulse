@@ -1,8 +1,8 @@
 package com.bidpulse.infra.kafka;
 
+import com.bidpulse.config.BidPulseProperties;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Component;
 
@@ -38,10 +38,10 @@ public class BidEventPublisher {
 
     public BidEventPublisher(KafkaTemplate<String, String> kafkaTemplate,
                              MeterRegistry meterRegistry,
-                             @Value("${bidpulse.kafka.topic:bid_event}") String topic) {
+                             BidPulseProperties props) {
         this.kafkaTemplate = kafkaTemplate;
         this.meterRegistry = meterRegistry;
-        this.topic = topic;
+        this.topic = props.getKafka().getTopic();
     }
 
     /**

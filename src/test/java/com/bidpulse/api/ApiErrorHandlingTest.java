@@ -2,13 +2,17 @@ package com.bidpulse.api;
 
 import com.bidpulse.api.controller.BidController;
 import com.bidpulse.bid.BidService;
+import com.bidpulse.config.BidPulseProperties;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import com.bidpulse.audit.AuditService;
 import com.bidpulse.auth.AuthService;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -26,10 +30,19 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 @WebMvcTest(BidController.class)
 @AutoConfigureMockMvc(addFilters = false)
+@Import(ApiErrorHandlingTest.TestBeans.class)
 class ApiErrorHandlingTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @TestConfiguration
+    static class TestBeans {
+        @Bean
+        BidPulseProperties bidPulseProperties() {
+            return new BidPulseProperties();
+        }
+    }
 
     @MockitoBean
     private AuthService authService;

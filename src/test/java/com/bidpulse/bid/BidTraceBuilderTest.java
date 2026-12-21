@@ -1,6 +1,5 @@
 package com.bidpulse.bid;
 
-import com.bidpulse.api.dto.BidTrace;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 

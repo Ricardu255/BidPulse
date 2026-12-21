@@ -3,13 +3,10 @@ package com.bidpulse.console.api;
 import com.bidpulse.api.ApiResponse;
 import com.bidpulse.api.BizException;
 import com.bidpulse.config.BidPulseProperties;
+import com.bidpulse.console.command.ConsoleOpsCommandService;
 import com.bidpulse.console.dto.DltMessageView;
-import com.bidpulse.console.query.DltQueryService;
-import com.bidpulse.console.command.DltReplayAdminService;
-import com.bidpulse.console.command.IdempotencyService;
-import com.bidpulse.job.BudgetReconJob;
-import com.bidpulse.job.DltReplayJob;
-import com.bidpulse.job.ReconReportStore;
+import com.bidpulse.console.query.ConsoleOpsQueryService;
+import com.bidpulse.recon.ReconReportStore;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -24,6 +21,8 @@ import java.util.Map;
 
 /**
  * 控制台异步运维：DLT 浏览/重放、预算对账状态与手动触发。
+ *
+ * <p>只依赖 console 的 query/command 服务，不直接触达 job 或 infra 实现。
  */
 @RestController
 @RequestMapping("/console-api/v1")
@@ -31,35 +30,21 @@ import java.util.Map;
 @ConditionalOnProperty(prefix = "bidpulse.console", name = "enabled", havingValue = "true")
 public class ConsoleOpsController {
 
-    private final DltQueryService dltQueryService;
-    private final DltReplayAdminService dltReplayAdminService;
-    private final DltReplayJob dltReplayJob;
-    private final BudgetReconJob budgetReconJob;
-    private final ReconReportStore reconReportStore;
+    private final ConsoleOpsQueryService opsQueryService;
+    private final ConsoleOpsCommandService opsCommandService;
     private final BidPulseProperties props;
-    private final IdempotencyService idempotencyService;
 
     @GetMapping("/dlt/messages")
     public ApiResponse<List<DltMessageView>> dltMessages(@RequestParam(defaultValue = "20") int limit) {
-        try {
-            return ApiResponse.ok(dltQueryService.messages(limit));
-        } catch (Exception e) {
-            throw BizException.unavailable("浏览 DLT 消息失败: " + e.getMessage());
-        }
+        return ApiResponse.ok(opsQueryService.dltMessages(limit));
     }
 
     @PostMapping("/dlt/replay")
-    public ApiResponse<DltReplayJob.ReplayStats> replay(
+    public ApiResponse<ConsoleOpsCommandService.ReplaySummary> replay(
             @RequestParam(defaultValue = "100") int maxRecords,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey) {
         requireWrite();
-        idempotencyService.requireFresh("dlt-replay", idempotencyKey);
-        int cap = Math.max(1, Math.min(maxRecords, 1000));
-        try {
-            return ApiResponse.ok(dltReplayJob.replayOnce(cap));
-        } catch (Exception e) {
-            throw BizException.unavailable("DLT 重放失败: " + e.getMessage());
-        }
+        return ApiResponse.ok(opsCommandService.replayDlt(maxRecords, idempotencyKey));
     }
 
     /**
@@ -71,29 +56,19 @@ public class ConsoleOpsController {
             @RequestParam long offset,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey) {
         requireWrite();
-        idempotencyService.requireFresh("dlt-replay-one", idempotencyKey);
-        DltReplayJob.ReplayOutcome outcome = dltReplayAdminService.replayOne(partition, offset);
-        return ApiResponse.ok(Map.of(
-                "partition", partition,
-                "offset", offset,
-                "outcome", outcome.name()));
+        return ApiResponse.ok(opsCommandService.replayDltOne(partition, offset, idempotencyKey));
     }
 
     @GetMapping("/recon")
     public ApiResponse<ReconReportStore.ReconReport> recon() {
-        return ApiResponse.ok(reconReportStore.last());
+        return ApiResponse.ok(opsQueryService.recon());
     }
 
     @PostMapping("/recon/run")
     public ApiResponse<ReconReportStore.ReconReport> runRecon(
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey) {
         requireWrite();
-        idempotencyService.requireFresh("recon-run", idempotencyKey);
-        try {
-            return ApiResponse.ok(budgetReconJob.runOnce());
-        } catch (Exception e) {
-            throw BizException.unavailable("预算对账失败: " + e.getMessage());
-        }
+        return ApiResponse.ok(opsCommandService.runRecon(idempotencyKey));
     }
 
     private void requireWrite() {
