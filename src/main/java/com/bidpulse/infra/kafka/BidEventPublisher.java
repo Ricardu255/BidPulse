@@ -22,7 +22,8 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>崩溃窗口语义：发送成功后、删除前进程崩溃 → 该事件重投一次，
  * 由消费端 {@code processed_event} 的 {@code (event_id, grp)} 幂等拦截，绝不重复记账。
- * 分区键 = partKey（adId 或 "fallback"），保证同一广告的事件落同一分区、严格有序。
+ * 分区键 = partKey（adId 或 "fallback"），同一广告的事件落同一分区；
+ * 正常路径保持入箱顺序，部分失败重试可能造成乱序（消费端幂等且业务为累加，不影响正确性）。
  */
 @Slf4j
 @Component

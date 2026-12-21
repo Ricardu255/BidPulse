@@ -36,6 +36,35 @@ describe('createPollingController', () => {
     poll.stop()
   })
 
+  it('releases scheduled in-flight when a manual refresh overlaps', async () => {
+    const releases: Array<() => void> = []
+    const task = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          releases.push(resolve)
+        }),
+    )
+    const poll = createPollingController(task, 1000)
+
+    poll.start()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(task).toHaveBeenCalledTimes(1)
+
+    // 上一轮定时刷新未返回时手动刷新：后者递增 seq，但不应影响前者的占用释放
+    const manual = poll.refresh()
+    expect(task).toHaveBeenCalledTimes(2)
+    releases[1]?.()
+    await manual
+    releases[0]?.()
+    await vi.advanceTimersByTimeAsync(0)
+
+    // 释放后下一个周期必须继续自动刷新，而不是卡到 5 分钟悬挂超时
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(task).toHaveBeenCalledTimes(3)
+
+    poll.stop()
+  })
+
   it('marks data stale on failure and clears it on the next success', async () => {
     let fail = true
     const poll = createPollingController(async () => {

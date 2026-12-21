@@ -88,6 +88,22 @@ class MigrationConventionTest {
     }
 
     @Test
+    @DisplayName("baseline 中每张业务表都先 DROP 再 CREATE，保证重置脚本可重复执行")
+    void baselineDropsEveryBusinessTableBeforeCreate() throws IOException {
+        String baseline = Files.readString(BASELINE, StandardCharsets.UTF_8);
+        Matcher create = Pattern.compile("(?m)^CREATE TABLE\\s+([a-z0-9_]+)\\s*\\(").matcher(baseline);
+        List<String> created = new ArrayList<>();
+        while (create.find()) {
+            String table = create.group(1);
+            created.add(table);
+            assertTrue(Pattern.compile("(?m)^DROP TABLE IF EXISTS " + table + ";").matcher(baseline).find(),
+                    "all-schema.sql 缺少 DROP TABLE IF EXISTS " + table + "，重跑 baseline 会失败");
+        }
+        assertFalse(created.isEmpty(), "baseline 应至少创建一张业务表");
+        assertTrue(created.contains("bid_event_outbox"), "baseline 应包含 bid_event_outbox");
+    }
+
+    @Test
     @DisplayName("迁移 README 的版本表不遗漏任何脚本")
     void readmeListsEveryMigration() throws IOException {
         String readme = Files.readString(MIGRATIONS_README, StandardCharsets.UTF_8);

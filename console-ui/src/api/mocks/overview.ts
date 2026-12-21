@@ -69,6 +69,7 @@ export async function mockRecentBids(limit = 20): Promise<RecentBidView[]> {
       winBid: fallback ? null : winner?.bid ?? null,
       payPrice,
       hasAd: true,
+      fallback,
       costMs: 28 + ((index * 7) % 24),
       bidAt: `2026-10-31 10:${String(20 + (index % 40)).padStart(2, '0')}:00`,
       hasTrace,

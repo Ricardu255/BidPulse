@@ -83,7 +83,7 @@ BidPulse 是一个 **RTB（Real-Time Bidding，实时竞价）广告投放引擎
 | 持久层 | MyBatis 4.1.0（mybatis-spring-boot-starter） | 手写 SQL，精确控制执行计划 |
 | 缓存 | Redis 7 + Lettuce（commons-pool2） | 预算余额、Lua 原子扣减、兜底广告 |
 | 消息 | Kafka 3.7 单节点 KRaft | 计费事件旁路、三个消费组、死信主题 |
-| 熔断 | Sentinel 1.8.6（`sentinel-core`） | 慢调用比例熔断，可切回本地实现做 A/B |
+| 熔断 | Sentinel 1.8.10（`sentinel-core`） | 慢调用比例熔断，可切回本地实现做 A/B |
 | 本地缓存 | Caffeine | 候选检索读缓存（TTL 抖动 + single-flight） |
 | 可观测 | Actuator + Micrometer + Prometheus | 健康检查与指标出口 |
 | 演示控制台 | Vue 3 · Vite · TypeScript · Element Plus | 前后端分离的演示 UI（`console-ui/`） |
@@ -377,8 +377,6 @@ VIEWER 只读；OPERATOR 可执行控制台写操作；ADMIN 额外可写 `/admi
 
 - 生产链路：`/bid` 只做 µs 级 `offer()`（队列满同步兜底 INSERT，丢账不可接受而慢一拍可以）→ 缓冲攒批写 `bid_event_outbox`（`uk_event_id` 幂等）→ 中继任务每 500ms 按 id 升序取一批、并发异步派发并等待各自确认（确认超时 `bidpulse.outbox.send-timeout-ms`）→ 只对 broker 确认成功的行执行 DELETE；崩溃窗口内的重投由消费端 `processed_event` 幂等吸收；
 - 堆积可观测：gauge `bidpulse.outbox.backlog` 持续增长说明 Kafka 链路故障；
-- Kafka 生产者：`acks=all` + 幂等 + `max.block.ms=3000`；
-
 - 生产者：`acks=all` + 幂等 + `max.block.ms=3000`（`/bid` 已走 Outbox 不直接发 Kafka；3s 为后台中继与 DLT 重放的冷启动元数据拉取留出余量）；
 - 消费模板：`解析 → 计算规范化载荷指纹 → INSERT IGNORE processed_event(event_id, grp, payload_hash) → 业务写 → 事务提交后 ack`；
 - **重复 vs 冲突**：指纹相同 = 正常重复投递，跳过并 ack；指纹不同 = 同一 `eventId` 对应了不同业务载荷，抛 `BidEventPayloadConflictException` 转 DLT。`billing_event` 自己也保存 `payload_hash`，即使 `processed_event` 过保留期被清理，迟到的重放也只能命中同一行，不能改写金额；
@@ -602,7 +600,7 @@ src/test/java/com/bidpulse         测试包与主代码一一对应
 mvn test
 ```
 
-默认通过 `@Tag("integration")` 排除所有需要中间件的用例，共 168 个，覆盖：二价定价边界、配置绑定与 Bean Validation、生产密钥守卫、集成测试守卫、Sentinel 熔断语义、消费模板错误分类与载荷冲突/旧记录回填、载荷指纹稳定性（金额 scale / null vs 空串 / 字段变化）、只读池接线与快照事务语义、HTTP 404/415、兜底广告缓存、Kafka 指数退避参数、Kafka 发送失败计数、主题副本与 min.insync.replicas 策略、生产者 acks=all/幂等语义锁、DLT 重放头/跳过/位点语义、控制台 REST 契约、写开关 403、实验开关原子性、只改日预算与只读查询边界、CORS 注册、测试 JVM 东八区守卫、登录/角色矩阵/审计过滤、预算 key 与金额换算、决策轨迹构建与查询边界、幂等键首放/重复/超长/fail-open、数据浏览白名单与参数化 SQL、ArchUnit 分层规则、迁移命名/记录/文档一致性、源码卫生（无 `System.out` / `printStackTrace`）、前端轮询控制器不重叠与最新优先。
+默认通过 `@Tag("integration")` 排除所有需要中间件的用例，共 203 个，覆盖：二价定价边界、配置绑定与 Bean Validation、生产密钥守卫、集成测试守卫、Sentinel 熔断语义、消费模板错误分类与载荷冲突/旧记录回填、载荷指纹稳定性（金额 scale / null vs 空串 / 字段变化）、只读池接线与快照事务语义、HTTP 404/415、兜底广告缓存、Kafka 指数退避参数、Kafka 发送失败计数、主题副本与 min.insync.replicas 策略、生产者 acks=all/幂等语义锁、DLT 重放头/跳过/位点语义、控制台 REST 契约、写开关 403、实验开关原子性、只改日预算与只读查询边界、CORS 注册、测试 JVM 东八区守卫、登录/角色矩阵/审计过滤、预算 key 与金额换算、决策轨迹构建与查询边界、幂等键首放/重复/超长/fail-open、数据浏览白名单与参数化 SQL、ArchUnit 分层规则、迁移命名/记录/文档一致性、源码卫生（无 `System.out` / `printStackTrace`）、前端轮询控制器不重叠与最新优先。
 
 > 注意：用 `-Dtest=<类名>` 单独指定**集成测试类**时，也必须同时激活全量 profile，
 > 否则 surefire 会跑 0 个用例并返回 BUILD SUCCESS：
@@ -610,7 +608,7 @@ mvn test
 
 ### 集成测试（需要中间件）
 
-`BidFlowTest`（5，竞价端到端 + 三消费组落库 + 频次超限不误标耗尽）、`BudgetServiceTest`（19，Lua 扣减、冷启动重建、预算同步 + 7 个频次用例）、`BudgetReconJobTest`（3，预算对账）、`DltReplayAdminServiceTest`（3，真 Kafka 单条重放/非法报文/越界位点）、`AdAdminTransactionTest`（2，预算变更事务回滚/提交）、`BillingPayloadConflictTest`（5，重复投递/载荷冲突/去重记录过期后的迟到重放/旧账单指纹回填/并发重复投递）、`ConsoleReadPoolTest`（4，双池隔离/只读拒写/只读事务拒写/概览真实查询）、`ConsoleBidTraceIntegrationTest`（2，控制台轨迹落库可回看 + 外部 `/bid` 不采集）与 `IdempotencyRedisTest`（1，真实 Redis 下同 key 第二次 409），共 44 个用例。
+`BidFlowTest`（5，竞价端到端 + 三消费组落库 + 频次超限不误标耗尽）、`BudgetServiceTest`（21，Lua 扣减、冷启动重建、预算同步与频次用例）、`BudgetReconJobTest`（3，预算对账）、`DltReplayAdminServiceTest`（3，真 Kafka 单条重放/非法报文/越界位点）、`AdAdminTransactionTest`（2，预算变更事务回滚/提交）、`BillingPayloadConflictTest`（5，重复投递/载荷冲突/去重记录过期后的迟到重放/旧账单指纹回填/并发重复投递）、`ConsoleReadPoolTest`（4，双池隔离/只读拒写/只读事务拒写/概览真实查询）、`ConsoleBidTraceIntegrationTest`（2，控制台轨迹落库可回看 + 外部 `/bid` 不采集）与 `IdempotencyRedisTest`（1，真实 Redis 下同 key 第二次 409），共 46 个用例。
 
 这些类统一使用 `testsupport/BidPulseIntegrationTest`，隔离分三层：
 
@@ -635,7 +633,7 @@ BIDPULSE_KAFKA_DLT_TOPIC=bidpulse_it_bid_event.DLT \
 mvn verify -Pfull-tests
 ```
 
-加上 168 个纯单测，全量为 212 个用例。`verify` 还会执行 JaCoCo 覆盖率门禁与
+加上 203 个纯单测，全量为 249 个用例。`verify` 还会执行 JaCoCo 覆盖率门禁与
 SpotBugs 静态扫描（阈值与排除规则见 `pom.xml` / `config/spotbugs-exclude.xml`）。
 
 > 用 `-Pfull-tests` 而不是 `-Dsurefire.excludedGroups=none`：Windows 下由 PowerShell 调用 `mvn.cmd` 时，
@@ -747,12 +745,14 @@ python tools/bench_fallback.py --port 8081 --n 2000 --mode nocand --tag "S2-候�
 - **单实例假设**：本地熔断器、预算预热缓存均为实例级；多实例部署需改为共享状态（如 Redis / Sentinel 集群规则）。
 - **单节点 Kafka**：demo 使用 RF=1；生产设 `BIDPULSE_KAFKA_REPLICAS=3`（默认 1），启动建主题时会自动设置 `min.insync.replicas=2`，让 `acks=all` 具备多副本防丢语义。`acks=all` 与幂等生产者由 `application.yml` 固定，并由 `KafkaProducerSemanticsTest` 锁定，防止被顺手改回 1。
 - **频次维度简化**：实时频次控制覆盖「用户 × 广告 × 自然小时」，但 `userId` 由调用方传入，匿名流量不控频；固定窗口在整点边界存在突刺；被限频候选仍参与二价估价。`freq-antifraud` 消费组在 MySQL 的 `ad_freq` 表按 `ad_id` 累加的是离线触达报表，不承担实时拦截。
-- **Outbox 中继是单实例假设**：轮询 → 发送 → 删除不是原子操作，多实例并发会重复发送（消费端幂等仍兜得住，但浪费）；真要多实例需 `FOR UPDATE SKIP LOCKED` + 每行独立事务。堆积分区键仍保证「同广告同分区有序」。
+- **Outbox 中继是单实例假设**：轮询 → 发送 → 删除不是原子操作，多实例并发会重复发送（消费端幂等仍兜得住，但浪费）；真要多实例需 `FOR UPDATE SKIP LOCKED` + 每行独立事务。分区键让同一广告落同一分区，正常路径保持入箱顺序；部分发送失败后重投可能造成乱序，当前三个消费组都是幂等累加，不依赖顺序。
+- **审计 IP 与登录限流**：审计 IP 优先取 `X-Forwarded-For` 首跳、未校验代理来源，公网部署需由可信网关覆盖该头；登录接口未做失败次数限流或账号锁定，生产应接企业 SSO/MFA 与网关限流。
+- **控制台概览查询**：概览与最近竞价直接对无索引的 `bid_log` 做聚合，适合 demo 数据量；千万行级需要先做分区/索引或预聚合（见 `all-schema.sql` 的 M8 标注）。
 - **候选缓存有 TTL 陈旧窗口**（默认约 3s）：耗尽状态不主动失效（正确性由 Redis Lua 保证，缓存只影响检索效率）；管理端写路径 afterCommit 失效后立刻可见新数据。
 - **死信有限自动重放**：`bid_event.DLT` 由定时任务每 5 分钟限量重放（可解析且未超过 3 次的消息），报文非法或超限的消息保留在 DLT 等人工处理；重放依靠 `processed_event` 幂等，不会重复计费。
 - **去重表清理是安全网**：极高事件量下应改为按时间分区 / `DROP PARTITION`，逐行删除只适合本项目的数据规模。
 - **金额取整**：成交价向下取整到分（对广告主不超额收费），与 Redis 实扣和账单口径一致。
-- **管理端点需要 ADMIN token**：`/admin/**`、Actuator 指标与审计日志默认仅 ADMIN 可写/可读；生产仍建议叠加企业 SSO、MFA 与网络 ACL。
+- **管理端点需要 ADMIN token**：`/admin/**` 写操作、Actuator 指标与审计日志仅 ADMIN；控制台 `/console-api/**` 写操作由 OPERATOR / ADMIN 执行。生产仍建议叠加企业 SSO、MFA 与网络 ACL。
 
 ### 生产化差异（刻意保留的 demo 边界）
 

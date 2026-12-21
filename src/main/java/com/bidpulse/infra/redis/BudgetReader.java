@@ -126,6 +126,9 @@ final class BudgetReader {
                 }
                 remain = parse(String.valueOf(Math.max(0, remainCents)));
             } else if (ad.getDailyBudget() != null) {
+                // 冷启动边界：budget/spent 都不存在时无法得知当日已消耗，这里按满额参与二价估算，
+                // 避免把冷 key 直接当 0 余额导致成交价跳回胜出者自身出价；
+                // 真正能否扣款由随后的 Lua 扣减 + NEEDS_SEED 按 DB 账单重建决定。
                 remain = ad.getDailyBudget();
             } else {
                 // 日预算缺失的候选无法计费，按 0 处理（不参与定价）

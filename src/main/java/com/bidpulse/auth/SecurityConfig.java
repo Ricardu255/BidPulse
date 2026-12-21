@@ -71,10 +71,16 @@ public class SecurityConfig {
                         .hasRole(Role.ADMIN.name())
                         .requestMatchers(HttpMethod.GET, "/console-api/**", "/admin/**")
                         .hasAnyRole(Role.VIEWER.name(), Role.OPERATOR.name(), Role.ADMIN.name())
-                        .requestMatchers("/console-api/**", "/admin/**")
+                        // 控制台写接口给 OPERATOR/ADMIN；传统管理端 /admin/** 写接口只给 ADMIN
+                        .requestMatchers("/console-api/**")
                         .hasAnyRole(Role.OPERATOR.name(), Role.ADMIN.name())
+                        .requestMatchers("/admin/**").hasRole(Role.ADMIN.name())
                         .requestMatchers("/actuator/**").hasRole(Role.ADMIN.name())
-                        .anyRequest().permitAll())
+                        // 单 jar 内嵌控制台的静态资源（npm run build:embedded 产物）
+                        .requestMatchers(HttpMethod.GET, "/", "/index.html", "/favicon.ico",
+                                "/console", "/console/**", "/assets/**").permitAll()
+                        // 默认拒绝：新增接口必须显式声明所需角色，避免漏配成公开端点
+                        .anyRequest().denyAll())
                 .exceptionHandling(ex -> ex
                         .authenticationEntryPoint((request, response, e) -> {
                             auditDenied(request, 401);

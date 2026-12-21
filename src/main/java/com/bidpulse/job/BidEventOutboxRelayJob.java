@@ -15,13 +15,16 @@ import java.util.concurrent.TimeUnit;
 /**
  * Outbox 中继任务：把 {@code bid_event_outbox} 表里的事件发往 Kafka，确认后删除。
  *
- * <p><b>一轮的语义</b>：按 id 升序取一批 → 并发异步派发全部发送（{@link BidEventPublisher#sendAsync}）
- * → 按 id 顺序等待各自确认 → 只删除已确认的 id。按 id 升序 + 分区键 = adId，
- * 同一广告的事件按调用顺序进入分区，保证分区内保持入箱顺序。
+ * <p><b>一轮的语义</b>：按 id 升序取一批 → 依次派发异步发送（{@link BidEventPublisher#sendAsync}）
+ * → 按 id 顺序等待各自确认 → 只删除已确认的 id。正常路径下同一广告的事件按入箱顺序进入同一分区；
+ * 但部分失败时，后续行可能先成功发出、失败行下一轮补发，因此<b>不保证故障场景下的严格顺序</b>。
+ * 当前三个消费组都是幂等累加/插入，乱序不会破坏账务正确性。
  *
  * <p><b>为什么异步派发</b>：逐条同步 {@code get()} 的吞吐上限是「批次大小 / 单条 RTT」，
  * 单条确认 5ms 时只有约 130 条/s；并发派发后整批等待时间接近最慢一条的 RTT，
- * 不再随批次大小线性放大。所有发送都带同一个超时，整轮最坏等待仍受 {@code send-timeout-ms} 约束。
+ * 不再随批次大小线性放大。等待确认阶段受 {@code send-timeout-ms} 约束；
+ * 注意 {@code KafkaTemplate.send()} 是同步调用，broker 不可用时可能阻塞最多
+ * {@code max.block.ms}（3s），整轮派发耗时会随批次条数放大。
  *
  * <p><b>失败处理</b>：任一行未确认就保留在表里，下一轮重试；仍按固定顺序等待，
  * 未确认行不会删除。已派发但未确认的行下一轮重投一次，由消费端 {@code processed_event}

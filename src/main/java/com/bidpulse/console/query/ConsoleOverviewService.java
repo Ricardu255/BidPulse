@@ -1,6 +1,5 @@
 package com.bidpulse.console.query;
 
-import com.bidpulse.bid.FallbackAdProvider;
 import com.bidpulse.console.dto.OverviewView;
 import com.bidpulse.infra.kafka.KafkaLagQueryService;
 import com.bidpulse.console.dto.RecentBidView;
@@ -114,6 +113,7 @@ public class ConsoleOverviewService {
         return jdbc.query(
                 "SELECT request_id, ad_id, win_bid, pay_price, has_ad, cost_ms, "
                         + "DATE_FORMAT(bid_at, '%Y-%m-%d %H:%i:%s') AS bid_at, "
+                        + "(has_ad = 1 AND pay_price IS NULL) AS fallback, "
                         + "trace_json IS NOT NULL AS has_trace "
                         + "FROM bid_log ORDER BY id DESC LIMIT ?",
                 (rs, i) -> new RecentBidView(
@@ -122,6 +122,7 @@ public class ConsoleOverviewService {
                         rs.getBigDecimal("win_bid"),
                         rs.getBigDecimal("pay_price"),
                         rs.getInt("has_ad") == 1,
+                        rs.getBoolean("fallback"),
                         rs.getInt("cost_ms"),
                         rs.getString("bid_at"),
                         rs.getBoolean("has_trace")),
@@ -140,23 +141,26 @@ public class ConsoleOverviewService {
         return new Snapshot(bids, ads, spend, p95, trend);
     }
 
+    /** 兜底判定口径：有返回广告但未计费（兜底广告 payPrice 为 null），不绑定具体广告 ID。 */
+    private static final String FALLBACK_EXPR = "has_ad = 1 AND pay_price IS NULL";
+
     private List<TrendPoint> trend(LocalDateTime from) {
         return jdbc.query(
                 "SELECT DATE_FORMAT(bid_at, '%H:%i') AS minute, COUNT(*) AS bids, "
-                        + "COALESCE(SUM(CASE WHEN ad_id = ? THEN 1 ELSE 0 END), 0) AS fallback "
+                        + "COALESCE(SUM(CASE WHEN " + FALLBACK_EXPR + " THEN 1 ELSE 0 END), 0) AS fallback "
                         + "FROM bid_log WHERE bid_at >= ? "
                         + "GROUP BY DATE_FORMAT(bid_at, '%H:%i') ORDER BY MIN(bid_at)",
                 (rs, i) -> new TrendPoint(rs.getString("minute"), rs.getLong("bids"), rs.getLong("fallback")),
-                FallbackAdProvider.STATIC_AD_ID, from);
+                from);
     }
 
     private long[] bidCounts(LocalDateTime dayStart) {
         return jdbc.queryForObject(
                 "SELECT COUNT(*) AS total, "
-                        + "COALESCE(SUM(CASE WHEN ad_id = ? THEN 1 ELSE 0 END), 0) AS fallback "
+                        + "COALESCE(SUM(CASE WHEN " + FALLBACK_EXPR + " THEN 1 ELSE 0 END), 0) AS fallback "
                         + "FROM bid_log WHERE bid_at >= ?",
                 (rs, i) -> new long[]{rs.getLong("total"), rs.getLong("fallback")},
-                FallbackAdProvider.STATIC_AD_ID, dayStart);
+                dayStart);
     }
 
     private long[] adCounts() {
