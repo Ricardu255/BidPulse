@@ -80,6 +80,25 @@ class ArchitectureRulesTest {
                     .because("SQL 属于 query/command 层，controller 只处理 HTTP 契约");
 
     @ArchTest
+    static final ArchRule bid_domain_does_not_depend_on_http_api =
+            noClasses().that().resideInAnyPackage("com.bidpulse.bid..")
+                    .should().dependOnClassesThat().resideInAnyPackage("com.bidpulse.api..")
+                    .because("竞价领域模型不能反向绑定 HTTP 入口/接口 DTO，BidRequest/BidTrace 属于领域契约");
+
+    @ArchTest
+    static final ArchRule console_query_does_not_depend_on_jobs =
+            noClasses().that().resideInAnyPackage("com.bidpulse.console.query..")
+                    .should().dependOnClassesThat().resideInAnyPackage("com.bidpulse.job..")
+                    .because("控制台只读查询应通过 query 适配层访问数据，不直接依赖定时任务实现");
+
+    @ArchTest
+    static final ArchRule console_controllers_do_not_depend_on_jobs_or_infra =
+            noClasses().that().resideInAnyPackage("com.bidpulse.console.api..")
+                    .should().dependOnClassesThat()
+                    .resideInAnyPackage("com.bidpulse.job..", "com.bidpulse.infra..")
+                    .because("controller 只依赖 console 的 query/command 服务与边界 DTO，不直接触达任务或基础设施");
+
+    @ArchTest
     static final ArchRule event_and_entity_are_framework_free =
             noClasses().that().resideInAnyPackage("com.bidpulse.event..", "com.bidpulse.entity..")
                     .should().dependOnClassesThat()

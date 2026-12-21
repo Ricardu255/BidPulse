@@ -1,4 +1,4 @@
-package com.bidpulse.api.dto;
+package com.bidpulse.bid;
 
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;

@@ -1,5 +1,6 @@
 package com.bidpulse.infra.kafka;
 
+import com.bidpulse.config.BidPulseProperties;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -31,7 +32,7 @@ class BidEventPublisherTest {
         when(kafkaTemplate.send(anyString(), anyString(), anyString()))
                 .thenReturn(CompletableFuture.completedFuture(null));
 
-        Boolean sent = new BidEventPublisher(kafkaTemplate, meterRegistry, TOPIC)
+        Boolean sent = new BidEventPublisher(kafkaTemplate, meterRegistry, props())
                 .sendAsync("1001", "{\"eventId\":\"evt-1\"}", 1000)
                 .get(1, java.util.concurrent.TimeUnit.SECONDS);
 
@@ -45,7 +46,7 @@ class BidEventPublisherTest {
         when(kafkaTemplate.send(anyString(), anyString(), anyString()))
                 .thenReturn(new CompletableFuture<>());
 
-        Boolean sent = new BidEventPublisher(kafkaTemplate, meterRegistry, TOPIC)
+        Boolean sent = new BidEventPublisher(kafkaTemplate, meterRegistry, props())
                 .sendAsync("1001", "{\"eventId\":\"evt-1\"}", 50)
                 .get(2, java.util.concurrent.TimeUnit.SECONDS);
 
@@ -59,12 +60,18 @@ class BidEventPublisherTest {
         when(kafkaTemplate.send(anyString(), anyString(), anyString()))
                 .thenReturn(CompletableFuture.failedFuture(new RuntimeException("broker down")));
 
-        Boolean sent = new BidEventPublisher(kafkaTemplate, meterRegistry, TOPIC)
+        Boolean sent = new BidEventPublisher(kafkaTemplate, meterRegistry, props())
                 .sendAsync("1001", "{\"eventId\":\"evt-1\"}", 1000)
                 .get(1, java.util.concurrent.TimeUnit.SECONDS);
 
         assertFalse(sent);
         assertEquals(1.0, failureCount());
+    }
+
+    private static BidPulseProperties props() {
+        BidPulseProperties props = new BidPulseProperties();
+        props.getKafka().setTopic(TOPIC);
+        return props;
     }
 
     private double failureCount() {

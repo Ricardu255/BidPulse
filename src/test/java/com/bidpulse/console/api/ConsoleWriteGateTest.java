@@ -3,18 +3,15 @@ package com.bidpulse.console.api;
 import com.bidpulse.admin.AdAdminService;
 import com.bidpulse.api.BizException;
 import com.bidpulse.api.dto.AdUpsertRequest;
-import com.bidpulse.api.dto.BidRequest;
+import com.bidpulse.bid.BidRequest;
 import com.bidpulse.bid.BidService;
 import com.bidpulse.config.BidPulseProperties;
-import com.bidpulse.console.command.DltReplayAdminService;
-import com.bidpulse.console.command.IdempotencyService;
+import com.bidpulse.console.command.ConsoleKafkaCommandService;
+import com.bidpulse.console.command.ConsoleOpsCommandService;
 import com.bidpulse.console.query.ConsoleBidTraceService;
+import com.bidpulse.console.query.ConsoleKafkaQueryService;
+import com.bidpulse.console.query.ConsoleOpsQueryService;
 import com.bidpulse.console.query.ConsoleOverviewService;
-import com.bidpulse.console.query.DltQueryService;
-import com.bidpulse.infra.kafka.KafkaLagQueryService;
-import com.bidpulse.job.BudgetReconJob;
-import com.bidpulse.job.DltReplayJob;
-import com.bidpulse.job.ReconReportStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -22,7 +19,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.function.Executable;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 
 import java.math.BigDecimal;
 
@@ -43,21 +39,13 @@ class ConsoleWriteGateTest {
     @Mock
     private AdAdminService adAdminService;
     @Mock
-    private DltQueryService dltQueryService;
+    private ConsoleOpsQueryService opsQueryService;
     @Mock
-    private DltReplayAdminService dltReplayAdminService;
+    private ConsoleOpsCommandService opsCommandService;
     @Mock
-    private DltReplayJob dltReplayJob;
+    private ConsoleKafkaQueryService kafkaQueryService;
     @Mock
-    private BudgetReconJob budgetReconJob;
-    @Mock
-    private ReconReportStore reconReportStore;
-    @Mock
-    private KafkaLagQueryService kafkaLagQueryService;
-    @Mock
-    private KafkaListenerEndpointRegistry registry;
-    @Mock
-    private IdempotencyService idempotencyService;
+    private ConsoleKafkaCommandService kafkaCommandService;
     @Mock
     private BidService bidService;
     @Mock
@@ -77,9 +65,8 @@ class ConsoleWriteGateTest {
         props = new BidPulseProperties();
         props.getConsole().setAllowWrite(false);
         ads = new ConsoleAdsController(adAdminService, props);
-        ops = new ConsoleOpsController(dltQueryService, dltReplayAdminService,
-                dltReplayJob, budgetReconJob, reconReportStore, props, idempotencyService);
-        kafka = new ConsoleKafkaController(kafkaLagQueryService, registry, props, idempotencyService);
+        ops = new ConsoleOpsController(opsQueryService, opsCommandService, props);
+        kafka = new ConsoleKafkaController(kafkaQueryService, kafkaCommandService, props);
         experiments = new ConsoleExperimentsController(props);
         bids = new ConsoleBidController(bidService, overviewService, bidTraceService, props);
     }
@@ -107,16 +94,15 @@ class ConsoleWriteGateTest {
         assertForbidden(() -> ops.replay(10, null));
         assertForbidden(() -> ops.replayOne(0, 0, null));
         assertForbidden(() -> ops.runRecon(null));
-        verifyNoInteractions(dltQueryService, dltReplayAdminService, dltReplayJob,
-                budgetReconJob, reconReportStore, idempotencyService);
+        verifyNoInteractions(opsQueryService, opsCommandService);
     }
 
     @Test
-    @DisplayName("消费组暂停/恢复 403 且不触达监听容器")
+    @DisplayName("消费组暂停/恢复 403 且不触达查询/命令服务")
     void kafkaWritesForbidden() {
         assertForbidden(() -> kafka.pause(null));
         assertForbidden(() -> kafka.resume(null));
-        verifyNoInteractions(kafkaLagQueryService, registry, idempotencyService);
+        verifyNoInteractions(kafkaQueryService, kafkaCommandService);
     }
 
     @Test

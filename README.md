@@ -546,17 +546,19 @@ VIEWER 只读；OPERATOR 可执行控制台写操作；ADMIN 额外可写 `/admi
 ```
 src/main/java/com/bidpulse
 ├─ api/                 HTTP 边界：controller、dto、统一响应与异常
-├─ bid/                 竞价领域：BidService、BidTraceBuilder、PricingPolicy、FallbackAdProvider、TargetingResolver
+├─ bid/                 竞价领域：BidService、BidRequest/BidTrace、BidTraceBuilder、PricingPolicy、FallbackAdProvider、TargetingResolver
 ├─ admin/               管理端服务
 ├─ auth/                双令牌（RS256）登录、刷新白名单、角色与安全过滤链
 ├─ audit/               审计：写操作、登录与被拒绝的 401/403
-├─ console/             控制台 BFF：api / command（含 IdempotencyService）/ query（含轨迹回看、数据浏览）/ dto / config
+├─ console/             控制台 BFF：api / command（含 IdempotencyService、运维命令）/ query（含轨迹回看、数据浏览、DLT/Kafka 只读）/ dto / config
 ├─ event/               Kafka 事件契约（BidEvent）
+├─ recon/               预算对账结果存储（job 与 console 共用的只读模型）
 ├─ infra/
 │  ├─ persistence/      MyBatis Mapper（AdMapper、AuditLogMapper）
 │  ├─ redis/            预算扣减/频次：BudgetService + 脚本/读取/预热拆分
 │  ├─ kafka/            事件发布、消费模板、三个消费组、DLT 错误处理
-│  └─ buffer/           竞价明细 / 耗尽状态本地缓冲
+│  ├─ buffer/           竞价明细 / 耗尽状态本地缓冲
+│  └─ health/           Actuator 健康状态只读探针（隔离 BFF 与 Actuator API）
 ├─ breaker/             熔断门（Sentinel + local 基线）
 ├─ job/                 定时任务（预算 key 清理、日预算复位、预算对账、DLT 重放、去重表保留期清理）
 ├─ config/              BidPulseProperties 与各组件装配（含 Kafka 主题/错误处理/AdminClient）
@@ -600,7 +602,7 @@ src/test/java/com/bidpulse         测试包与主代码一一对应
 mvn test
 ```
 
-默认通过 `@Tag("integration")` 排除所有需要中间件的用例，共 203 个，覆盖：二价定价边界、配置绑定与 Bean Validation、生产密钥守卫、集成测试守卫、Sentinel 熔断语义、消费模板错误分类与载荷冲突/旧记录回填、载荷指纹稳定性（金额 scale / null vs 空串 / 字段变化）、只读池接线与快照事务语义、HTTP 404/415、兜底广告缓存、Kafka 指数退避参数、Kafka 发送失败计数、主题副本与 min.insync.replicas 策略、生产者 acks=all/幂等语义锁、DLT 重放头/跳过/位点语义、控制台 REST 契约、写开关 403、实验开关原子性、只改日预算与只读查询边界、CORS 注册、测试 JVM 东八区守卫、登录/角色矩阵/审计过滤、预算 key 与金额换算、决策轨迹构建与查询边界、幂等键首放/重复/超长/fail-open、数据浏览白名单与参数化 SQL、ArchUnit 分层规则、迁移命名/记录/文档一致性、源码卫生（无 `System.out` / `printStackTrace`）、前端轮询控制器不重叠与最新优先。
+默认通过 `@Tag("integration")` 排除所有需要中间件的用例，共 206 个，覆盖：二价定价边界、配置绑定与 Bean Validation、生产密钥守卫、集成测试守卫、Sentinel 熔断语义、消费模板错误分类与载荷冲突/旧记录回填、载荷指纹稳定性（金额 scale / null vs 空串 / 字段变化）、只读池接线与快照事务语义、HTTP 404/415、兜底广告缓存、Kafka 指数退避参数、Kafka 发送失败计数、主题副本与 min.insync.replicas 策略、生产者 acks=all/幂等语义锁、DLT 重放头/跳过/位点语义、控制台 REST 契约、写开关 403、实验开关原子性、只改日预算与只读查询边界、CORS 注册、测试 JVM 东八区守卫、登录/角色矩阵/审计过滤、预算 key 与金额换算、决策轨迹构建与查询边界、幂等键首放/重复/超长/fail-open、数据浏览白名单与参数化 SQL、ArchUnit 分层规则、迁移命名/记录/文档一致性、源码卫生（无 `System.out` / `printStackTrace`）、前端轮询控制器不重叠与最新优先。
 
 > 注意：用 `-Dtest=<类名>` 单独指定**集成测试类**时，也必须同时激活全量 profile，
 > 否则 surefire 会跑 0 个用例并返回 BUILD SUCCESS：
@@ -633,7 +635,7 @@ BIDPULSE_KAFKA_DLT_TOPIC=bidpulse_it_bid_event.DLT \
 mvn verify -Pfull-tests
 ```
 
-加上 203 个纯单测，全量为 249 个用例。`verify` 还会执行 JaCoCo 覆盖率门禁与
+加上 206 个纯单测，全量为 252 个用例。`verify` 还会执行 JaCoCo 覆盖率门禁与
 SpotBugs 静态扫描（阈值与排除规则见 `pom.xml` / `config/spotbugs-exclude.xml`）。
 
 > 用 `-Pfull-tests` 而不是 `-Dsurefire.excludedGroups=none`：Windows 下由 PowerShell 调用 `mvn.cmd` 时，

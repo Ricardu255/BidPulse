@@ -1,6 +1,5 @@
 package com.bidpulse.bid;
 
-import com.bidpulse.api.dto.BidRequest;
 import com.bidpulse.config.BidPulseProperties;
 import com.bidpulse.entity.Ad;
 import lombok.extern.slf4j.Slf4j;

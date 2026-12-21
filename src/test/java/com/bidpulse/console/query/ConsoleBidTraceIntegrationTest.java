@@ -1,8 +1,8 @@
 package com.bidpulse.console.query;
 
-import com.bidpulse.api.dto.BidRequest;
-import com.bidpulse.api.dto.BidTrace;
+import com.bidpulse.bid.BidRequest;
 import com.bidpulse.bid.BidService;
+import com.bidpulse.bid.BidTrace;
 import com.bidpulse.testsupport.BidPulseIntegrationTest;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;

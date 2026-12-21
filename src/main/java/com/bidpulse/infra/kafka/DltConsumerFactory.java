@@ -19,6 +19,9 @@ import java.util.Map;
 @Component
 public class DltConsumerFactory {
 
+    /** DLT 定时重放专用消费组，控制台浏览已提交位点时复用同一常量。 */
+    public static final String REPLAY_GROUP = "dlt-replay";
+
     private final KafkaProperties kafkaProperties;
 
     public DltConsumerFactory(KafkaProperties kafkaProperties) {

@@ -3,7 +3,6 @@ package com.bidpulse.console.query;
 import com.bidpulse.config.BidPulseProperties;
 import com.bidpulse.console.dto.DltMessageView;
 import com.bidpulse.infra.kafka.DltConsumerFactory;
-import com.bidpulse.job.DltReplayJob;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.admin.AdminClient;
@@ -110,7 +109,7 @@ public class DltQueryService {
         Map<TopicPartition, Long> out = new HashMap<>();
         try {
             Map<TopicPartition, OffsetAndMetadata> committed = admin
-                    .listConsumerGroupOffsets(DltReplayJob.REPLAY_GROUP)
+                    .listConsumerGroupOffsets(DltConsumerFactory.REPLAY_GROUP)
                     .partitionsToOffsetAndMetadata()
                     .get(5, TimeUnit.SECONDS);
             committed.forEach((tp, offset) -> out.put(tp, offset.offset()));

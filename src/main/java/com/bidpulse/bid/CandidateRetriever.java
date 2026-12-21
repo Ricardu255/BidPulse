@@ -1,6 +1,5 @@
 package com.bidpulse.bid;
 
-import com.bidpulse.api.dto.BidRequest;
 import com.bidpulse.breaker.BreakerGate;
 import com.bidpulse.breaker.BreakerOpenException;
 import com.bidpulse.config.BidPulseProperties;

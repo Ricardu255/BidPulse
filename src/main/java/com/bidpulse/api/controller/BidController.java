@@ -7,7 +7,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.bidpulse.api.ApiResponse;
-import com.bidpulse.api.dto.BidRequest;
+import com.bidpulse.bid.BidRequest;
 import com.bidpulse.bid.BidService;
 
 /**

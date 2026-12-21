@@ -1,14 +1,12 @@
 package com.bidpulse.console.query;
 
 import com.bidpulse.console.dto.OverviewView;
+import com.bidpulse.infra.health.HealthStatusProvider;
 import com.bidpulse.infra.kafka.KafkaLagQueryService;
 import com.bidpulse.console.dto.RecentBidView;
 import com.bidpulse.console.dto.TrendPoint;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.boot.health.actuate.endpoint.CompositeHealthDescriptor;
-import org.springframework.boot.health.actuate.endpoint.HealthDescriptor;
-import org.springframework.boot.health.actuate.endpoint.HealthEndpoint;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -32,7 +30,7 @@ import java.util.Map;
  *   <li>{@code billing_event}：今日消耗（异步账单，允许短暂落后于实时扣减）；</li>
  *   <li>{@code ad}：广告状态分布；</li>
  *   <li>Kafka AdminClient：消费组总 lag；</li>
- *   <li>Actuator：DB / Redis / Kafka 健康状态。</li>
+ *   <li>HealthStatusProvider：DB / Redis / Kafka 健康状态（由 infra 层隔离 Actuator API）。</li>
  * </ul>
  *
  * <p><b>快照一致性</b>：概览里的 5 个数据库查询原本各自自动提交，页面可能看到
@@ -50,19 +48,19 @@ public class ConsoleOverviewService {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate snapshotTx;
     private final KafkaLagQueryService kafkaLagQueryService;
-    private final HealthEndpoint healthEndpoint;
+    private final HealthStatusProvider healthStatusProvider;
     private final BreakerStatusProvider breakerStatusProvider;
 
     public ConsoleOverviewService(
             @Qualifier("consoleReadJdbcTemplate") JdbcTemplate jdbc,
             @Qualifier("consoleReadTransactionTemplate") TransactionTemplate snapshotTx,
             KafkaLagQueryService kafkaLagQueryService,
-            HealthEndpoint healthEndpoint,
+            HealthStatusProvider healthStatusProvider,
             BreakerStatusProvider breakerStatusProvider) {
         this.jdbc = jdbc;
         this.snapshotTx = snapshotTx;
         this.kafkaLagQueryService = kafkaLagQueryService;
-        this.healthEndpoint = healthEndpoint;
+        this.healthStatusProvider = healthStatusProvider;
         this.breakerStatusProvider = breakerStatusProvider;
     }
 
@@ -191,22 +189,11 @@ public class ConsoleOverviewService {
     }
 
     private Map<String, String> health() {
-        try {
-            HealthDescriptor component = healthEndpoint.health();
-            if (component == null) {
-                // Actuator 在端点未就绪时可能返回 null；概览降级为 UNKNOWN 而不是抛 NPE。
-                return healthSummary("UNKNOWN", Map.of());
-            }
-            Map<String, String> details = new LinkedHashMap<>();
-            if (component instanceof CompositeHealthDescriptor composite && composite.getComponents() != null) {
-                composite.getComponents().forEach((name, detail) ->
-                        details.put(name, detail.getStatus().getCode()));
-            }
-            return healthSummary(component.getStatus().getCode(), details);
-        } catch (Exception e) {
-            log.warn("概览查询健康状态失败: {}", e.getMessage());
+        HealthStatusProvider.HealthSnapshot snapshot = healthStatusProvider.snapshot();
+        if (snapshot == null) {
             return healthSummary("UNKNOWN", Map.of());
         }
+        return healthSummary(snapshot.overall(), snapshot.components());
     }
 
     /** 把健康状态映射为概览展示用的扁平 Map（overall + 组件名）；纯函数，便于单测。 */

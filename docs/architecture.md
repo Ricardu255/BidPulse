@@ -71,6 +71,7 @@ com.bidpulse
 │  ├─ BizException      业务异常 + HTTP 状态码
 │  └─ GlobalExceptionHandler
 ├─ bid/                 竞价领域
+│  ├─ BidRequest/BidTrace 竞价请求/轨迹领域契约（不依赖 HTTP 包）
 │  ├─ AdCandidateCache  定向签名 → 候选列表（TTL 抖动 + single-flight）
 │  ├─ BidService        检索（先缓存） → 预算裁决 → 二价 → 兜底 → 事件入 Outbox
 │  ├─ BidTraceBuilder   控制台决策轨迹（候选裁决/兜底原因/耗时），包内可见
@@ -81,19 +82,21 @@ com.bidpulse
 ├─ auth/                登录、token、角色、安全过滤链
 ├─ audit/               审计（写操作 + 安全拒绝）
 ├─ console/             控制台 BFF
-│  ├─ api/              /console-api/v1 controller
-│  ├─ command/          运维写动作（DLT 单条重放等）+ IdempotencyService
+│  ├─ api/              /console-api/v1 controller（只依赖 query/command/BFF 边界）
+│  ├─ command/          运维写动作（DLT 重放/对账等）+ IdempotencyService + Kafka 暂停恢复
 │  ├─ query/            只读聚合（概览、Kafka lag、DLT 浏览、数据浏览、决策轨迹回看）
-│  ├─ dto/              控制台响应模型
+│  ├─ dto/              控制台响应模型（含 Kafka 消费组视图）
 │  └─ config/           CORS 等控制台装配
 ├─ event/               Kafka 事件契约（BidEvent）
+├─ recon/               预算对账结果存储（job 与 console 共用）
 ├─ infra/
 │  ├─ persistence/      AdMapper、AuditLogMapper
 │  ├─ redis/            BudgetService（编排）+ BudgetLuaScripts（Lua）
 │  │                    + BudgetReader（只读）+ BudgetWarmup（预热）
 │  │                    + BudgetKeys / BudgetAmounts
 │  ├─ kafka/            发布器、消费模板、三个消费组、DLT 错误处理
-│  └─ buffer/           竞价明细 / 耗尽状态本地缓冲
+│  ├─ buffer/           竞价明细 / 耗尽状态本地缓冲
+│  └─ health/           Actuator 健康状态只读探针
 ├─ breaker/             熔断门（Sentinel + local 基线）
 ├─ job/                 BudgetKeyCleaner、BudgetResetJob、BudgetReconJob、
 │                       DltReplayJob、ProcessedEventCleaner

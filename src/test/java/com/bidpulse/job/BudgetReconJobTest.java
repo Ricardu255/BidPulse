@@ -9,6 +9,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.jdbc.Sql;
 
+import com.bidpulse.recon.ReconMismatch;
+import com.bidpulse.recon.ReconReportStore;
 import com.bidpulse.testsupport.BidPulseIntegrationTest;
 
 import java.math.BigDecimal;

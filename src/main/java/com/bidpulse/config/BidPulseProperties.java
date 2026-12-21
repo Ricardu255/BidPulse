@@ -380,6 +380,9 @@ public class BidPulseProperties {
         private boolean enabled = false;
         /** 是否允许暂停/恢复消费等写操作；只读查询不受影响 */
         private volatile boolean allowWrite = false;
+        /** 前后端分开部署时允许的前端来源（逗号分隔，启动时校验非空） */
+        @NotBlank(message = "bidpulse.console.allowed-origins 不能为空")
+        private String allowedOrigins = "http://localhost:5173,http://127.0.0.1:5173";
         @Valid
         private ReadDb readDb = new ReadDb();
 

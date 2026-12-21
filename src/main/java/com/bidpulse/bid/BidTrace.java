@@ -1,4 +1,4 @@
-package com.bidpulse.api.dto;
+package com.bidpulse.bid;
 
 import java.math.BigDecimal;
 import java.util.List;

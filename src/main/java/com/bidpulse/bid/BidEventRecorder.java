@@ -1,6 +1,5 @@
 package com.bidpulse.bid;
 
-import com.bidpulse.api.dto.BidRequest;
 import com.bidpulse.entity.BidLog;
 import com.bidpulse.event.BidEvent;
 import com.bidpulse.infra.buffer.BidDetailBuffer;
