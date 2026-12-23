@@ -98,8 +98,8 @@ async function saveAd(): Promise<void> {
     ElMessage.error('广告主、出价、日预算不能为空')
     return
   }
-  if (adForm.bid <= 0 || adForm.dailyBudget < 1) {
-    ElMessage.error('出价应大于 0，日预算应不小于 1.00 元')
+  if (adForm.bid < 0.01 || adForm.dailyBudget < 1) {
+    ElMessage.error('出价应不小于 0.01 元，日预算应不小于 1.00 元')
     return
   }
   if (!adForm.targets.length) {
@@ -178,7 +178,7 @@ async function saveAd(): Promise<void> {
         <el-form-item label="单次出价（元）">
           <el-input-number
             v-model="adForm.bid"
-            :min="0.0001"
+            :min="0.01"
             :precision="4"
             :step="0.1"
             controls-position="right"

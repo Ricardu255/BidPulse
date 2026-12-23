@@ -34,6 +34,9 @@ public class AuctionBillingService {
      */
     private static final int SECOND_PRICE_LOOKAHEAD = 5;
 
+    /** 最低可计费出价（元）：低于 1 分按分向下取整后成交价为 0，不能参与竞价。 */
+    private static final BigDecimal MIN_BILLABLE_BID = new BigDecimal("0.01");
+
     private final BudgetService budgetService;
     private final ExhaustedBuffer exhaustedBuffer;
     private final BreakerGate redisBreaker;
@@ -107,6 +110,10 @@ public class AuctionBillingService {
                 break;
             }
             Ad candidate = matched.get(i);
+            // 不足 1 分的候选直接跳过，不参与选择与二价计算
+            if (!isBillableBid(candidate.getBid())) {
+                continue;
+            }
             SecondPrice secondPrice;
             try {
                 secondPrice = nextPayableBid(matched, i, candidate, deadline, balanceCache);
@@ -241,7 +248,8 @@ public class AuctionBillingService {
         List<Ad> toFetch = new ArrayList<>();
         for (int k = winnerIdx + 1; k <= last; k++) {
             Ad competitor = matched.get(k);
-            if (competitor.getBid() != null && !balanceCache.containsKey(competitor.getId())) {
+            // 二价只考虑可计费出价，避免不足 1 分的竞争者参与定价或余额查询
+            if (isBillableBid(competitor.getBid()) && !balanceCache.containsKey(competitor.getId())) {
                 toFetch.add(competitor);
             }
         }
@@ -260,7 +268,7 @@ public class AuctionBillingService {
                         e.getClass().getSimpleName(), e.getMessage());
                 for (int k = winnerIdx + 1; k <= last; k++) {
                     BigDecimal bid = matched.get(k).getBid();
-                    if (bid != null) {
+                    if (isBillableBid(bid)) {
                         return new SecondPrice(bid, true);
                     }
                 }
@@ -272,7 +280,7 @@ public class AuctionBillingService {
         for (int k = winnerIdx + 1; k <= last; k++) {
             Ad competitor = matched.get(k);
             BigDecimal bid = competitor.getBid();
-            if (bid == null) {
+            if (!isBillableBid(bid)) {
                 continue;
             }
             BigDecimal remain = balanceCache.get(competitor.getId());
@@ -287,6 +295,10 @@ public class AuctionBillingService {
         return best == null
                 ? new SecondPrice(winner.getBid(), false)
                 : new SecondPrice(best, true);
+    }
+
+    private static boolean isBillableBid(BigDecimal bid) {
+        return bid != null && bid.compareTo(MIN_BILLABLE_BID) >= 0;
     }
 
     private static int ms(long fromNanos, long toNanos) {
