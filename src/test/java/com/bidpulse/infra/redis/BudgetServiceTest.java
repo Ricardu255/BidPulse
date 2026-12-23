@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * ③ 管理端改日预算 -> 按「新预算 − 今日已消耗」重算，budget/spent 的 TTL 对齐；
  * ④ budget key 单独丢失 -> 按「日预算 − spent」重播种，不重新放出已花的钱；
  * ⑤ {@code peekBalances} -> 只读、批量、缺 budget 时用 spent 反推；
- * ⑥ spent 为非整数脏值 -> 归一化为 0 并覆盖写回，扣减不报错；
+ * ⑥ spent 为非整数脏值 -> 先恢复已花金额再重试；
  * ⑦ budget/spent 双 key 丢失 -> 返回 NEEDS_SEED，用 billing_event 当日汇总重建后扣减；
  * ⑧ 扣减与改预算的两个 key 必须落在同一日期分桶（跨零点不能分裂）；
  * ⑨ 实时频次控制 -> 同一用户对同一广告每小时最多成交 N 次，超限不扣预算、不计数、
@@ -88,6 +88,7 @@ class BudgetServiceTest {
     @BeforeEach
     void reset() {
         jdbcTemplate.update("UPDATE ad SET status = 1 WHERE id IN (900010, 900011)");
+        budgetService.clearLocalSpentFloor();
         String d = LocalDate.now().format(FMT);
         redis.delete(List.of(
                 "budget:900010:" + d, "spent:900010:" + d,
@@ -182,14 +183,14 @@ class BudgetServiceTest {
      * Lua 脚本出错不会回滚已经执行的 {@code DECRBY}，会留下「预算已扣、消耗没记」的账。
      */
     @Test
-    void deduct_normalizesDirtySpentValue() {
+    void deduct_recoversDirtySpentValue() {
         String d = LocalDate.now().format(FMT);
         String spentKey = "spent:900010:" + d;
 
         redis.opsForValue().set(spentKey, "abc", Duration.ofSeconds(600));
 
         assertTrue(budgetService.deduct(900010L, new BigDecimal("100.00"), new BigDecimal("0.10")),
-                "脏 spent 应按 0 处理，扣减成功");
+                "从当日空账单恢复后应扣减成功");
         assertEquals("10", redis.opsForValue().get(spentKey),
                 "spent 应被覆盖为本次扣减额（分）");
         assertEquals(0, new BigDecimal("99.90").compareTo(
@@ -341,6 +342,31 @@ class BudgetServiceTest {
         assertEquals(0, new BigDecimal("69.90").compareTo(
                         budgetService.getBalance(900010L, new BigDecimal("100.00"))),
                 "剩余应为 70 - 0.10 = 69.90 元");
+    }
+
+    /**
+     * 单实例下成功扣减已返回但 billing_event 尚未落库，随后 Redis 丢失双 key：
+     * 本地已确认消耗下界必须兜底，不能按落后的 DB 汇总把已成交金额重新放出。
+     */
+    @Test
+    void seedFromDb_reusesLocalSpentFloor_whenRedisLosesKeysBeforeBillingEvent() {
+        String d = LocalDate.now().format(FMT);
+        String budgetKey = "budget:900010:" + d;
+        String spentKey = "spent:900010:" + d;
+
+        // 成功扣减 0.10 元并已确认，但账单尚未写入（DB 今日消耗仍为 0）
+        assertTrue(budgetService.deduct(900010L, new BigDecimal("100.00"), new BigDecimal("0.10")),
+                "首次扣减应成功");
+        // Redis 双 key 丢失
+        redis.delete(List.of(budgetKey, spentKey));
+
+        BigDecimal remain = budgetService.seedFromDb(900010L, new BigDecimal("100.00"));
+        assertEquals(0, new BigDecimal("99.90").compareTo(remain),
+                "应从本地下界 10 分重建，而不是按 DB=0 放回整笔 100 元");
+        assertEquals("10", redis.opsForValue().get(spentKey),
+                "spent 应回填为本地已确认下界 10 分");
+        assertEquals("9990", redis.opsForValue().get(budgetKey),
+                "budget 应为 100 - 0.10 = 99.90 元");
     }
 
     /**

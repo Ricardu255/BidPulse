@@ -20,7 +20,7 @@ import static com.bidpulse.infra.redis.BudgetKeys.spentKey;
  * <p><b>安全不变量</b>：绝不单独按「整笔日预算」创建 budget key。
  * <ul>
  *   <li>spent 存在但 budget 缺失：由 SEED 脚本按「日预算 − spent」反推，
- *       补 key 不丢已消耗额度；</li>
+ *       补 key 不丢已消耗额度；以负数哨兵传入，若 spent 在竞态中先消失则放弃写入；</li>
  *   <li>spent 缺失（双 key 丢失或遗留 budget-only）：预热不做任何写入，
  *       交给扣减路径的 {@code NEEDS_SEED} 在 billing deadline 内按 DB 账单重建——
  *       既保证正确性，也避免在热路径检索阶段引入 DB 查询。</li>
@@ -92,10 +92,11 @@ final class BudgetWarmup {
             int base = i * 2;
             String bal = base < values.size() ? values.get(base) : null;
             String spent = base + 1 < values.size() ? values.get(base + 1) : null;
-            // 仅修复「spent 可信、budget 缺失」；spent 缺失时不写入，交给扣减路径 NEEDS_SEED
+            // 仅修复「spent 可信、budget 缺失」；spent 缺失时不写入，交给扣减路径 NEEDS_SEED。
+            // 传入负数哨兵：MGET 后 spent 若在播种前恰好丢失，脚本放弃写入而不是按 0 播种。
             if (bal == null && spent != null) {
                 Ad ad = toWarm.get(i);
-                Long remain = seeder.seed(ad.getId(), ad.getDailyBudget(), 0L, todayDate);
+                Long remain = seeder.seed(ad.getId(), ad.getDailyBudget(), -1L, todayDate);
                 if (remain == null) {
                     throw new IllegalStateException("预算预热播种无返回 adId=" + ad.getId());
                 }

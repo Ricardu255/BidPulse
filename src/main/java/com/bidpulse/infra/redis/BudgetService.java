@@ -2,6 +2,8 @@ package com.bidpulse.infra.redis;
 
 import lombok.extern.slf4j.Slf4j;
 import com.bidpulse.config.BidPulseProperties;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -27,6 +29,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 预算服务
@@ -67,7 +70,7 @@ public class BudgetService {
      * <ul>
      *   <li>{@link #SUCCESS}：扣减成功；</li>
      *   <li>{@link #INSUFFICIENT}：余额不足（调用方可回写 ad.status=3）；</li>
-     *   <li>{@link #NEEDS_SEED}：budget 与 spent 都不存在，无法判定当日已消耗，
+     *   <li>{@link #NEEDS_SEED}：消耗记录缺失或不可信，无法判定当日已消耗，
      *       需要用 DB 账单重建后再重试；</li>
      *   <li>{@link #FREQ_CAPPED}：该用户本小时对该广告的成交次数已达上限。
      *       这是正常业务结果，<b>不是</b>余额不足——调用方应跳过该候选，
@@ -116,12 +119,34 @@ public class BudgetService {
     /** 检索阶段批量预热（本地按天去重） */
     private final BudgetWarmup warmup;
 
+    /**
+     * 单实例本地已确认消耗下界（分），按 spent-key(ad/date) 记录最高观测值。
+     * 成功扣减先于 billing_event 落库；若随后 Redis 丢 key，用该下界兜底，
+     * 避免 DB 汇总暂时落后时把已成交金额重新放出。26h 后自动过期，不长期驻留。
+     */
+    private final Cache<String, Long> localSpentFloor = Caffeine.newBuilder()
+            .expireAfterWrite(26, TimeUnit.HOURS)
+            .build();
+
     public BudgetService(StringRedisTemplate redis, JdbcTemplate jdbc, BidPulseProperties props) {
         this.redis = redis;
         this.jdbc = jdbc;
         this.props = props;
         this.reader = new BudgetReader(redis, props);
         this.warmup = new BudgetWarmup(redis, this::seedCents);
+    }
+
+    /** 测试用：清空本地已确认消耗下界，避免用例之间相互影响。 */
+    void clearLocalSpentFloor() {
+        localSpentFloor.invalidateAll();
+    }
+
+    /** 保留已确认的最高累计值，避免并发扣款响应乱序或账单滞后导致消耗倒退。 */
+    private long rememberSpent(String key, long cents) {
+        if (cents <= 0) {
+            return localSpentFloor.asMap().getOrDefault(key, 0L);
+        }
+        return localSpentFloor.asMap().merge(key, cents, Math::max);
     }
 
     /** 读取某广告当天的预算状态；只读，不触发播种。 */
@@ -247,12 +272,14 @@ public class BudgetService {
                 freqEnabled ? "1" : "0",
                 String.valueOf(adId),
                 String.valueOf(Math.max(1, cfg.getMaxPerHour())),
-                String.valueOf(Math.max(1, cfg.getKeyTtlSeconds())));
+                String.valueOf(Math.max(1, cfg.getKeyTtlSeconds())),
+                String.valueOf(localSpentFloor.asMap().getOrDefault(keys.get(1), 0L)));
         if (result == null) {
             // 绝不能把「Redis 没返回」当成余额不足：调用方会据此把广告标成已耗尽。
             throw new IllegalStateException("Redis 预算扣减脚本无返回");
         }
-        if (result == 1L) {
+        if (result > 0L) {
+            rememberSpent(keys.get(1), result);
             return DeductResult.SUCCESS;
         }
         if (result == 0L) {
@@ -261,7 +288,7 @@ public class BudgetService {
         if (result == -1L) {
             return DeductResult.NEEDS_SEED;
         }
-        if (result == 2L) {
+        if (result == -2L) {
             return DeductResult.FREQ_CAPPED;
         }
         throw new IllegalStateException("未知的预算扣减返回码: " + result);
@@ -271,8 +298,8 @@ public class BudgetService {
      * 用 DB 当日账单重建 budget / spent（双 key 丢失的冷启动路径）。
      *
      * <p>只应在 {@link #deductResult} 返回 {@code NEEDS_SEED} 时调用。查询
-     * {@code billing_event} 当日 {@code SUM(pay_price)} 作为已消耗，两个 key 用
-     * {@code SET NX} 写入，不会覆盖并发请求已经建立的状态。
+     * {@code billing_event} 当日 {@code SUM(pay_price)} 与本实例当天已确认的累计扣款取较大值，
+     * 由脚本保留更高的并发扣款结果。
      *
      * <p>DB 查询失败时会向上抛出：调用方应放弃本次竞价（走兜底），
      * 而不是按「整笔日预算」放款造成超花。
@@ -285,13 +312,14 @@ public class BudgetService {
 
     BigDecimal seedFromDb(Long adId, BigDecimal dailyBudget, LocalDate date) {
         long dbSpent = spentCentsFromDb(adId, date);
-        Long remainCents = seedCents(adId, dailyBudget, dbSpent, date);
+        long effectiveSpent = rememberSpent(BudgetKeys.spentKey(adId, date.format(BudgetKeys.DATE_FMT)), dbSpent);
+        Long remainCents = seedCents(adId, dailyBudget, effectiveSpent, date);
         if (remainCents == null) {
             log.warn("预算冷启动播种无返回 adId={} date={}", adId, date);
             return null;
         }
-        log.info("预算冷启动播种 adId={} date={}：DB 已消耗 {} 分，播种后剩余 {} 分",
-                adId, date, dbSpent, remainCents);
+        log.info("预算冷启动播种 adId={} date={}：DB 已消耗 {} 分，有效消耗 {} 分，播种后剩余 {} 分",
+                adId, date, dbSpent, effectiveSpent, remainCents);
         return parse(String.valueOf(remainCents));
     }
 
@@ -300,9 +328,10 @@ public class BudgetService {
      * 扣减冷启动与检索阶段预热共用这段 Redis 协议，避免两处各自拼 key/TTL/金额换算。
      */
     Long seedCents(Long adId, BigDecimal dailyBudget, long spentCents, LocalDate date) {
+        // 负数由预热传入作为哨兵：spent 缺失/脏值时脚本放弃写入，不能按 0 播种。
         return redis.execute(SEED_SCRIPT, keys(adId, date),
                 String.valueOf(toCents(dailyBudget)),
-                String.valueOf(Math.max(0L, spentCents)),
+                String.valueOf(spentCents),
                 String.valueOf(keyTtlSeconds()));
     }
 
@@ -313,9 +342,11 @@ public class BudgetService {
      * @return true = 本次执行了修复；false = 当前值已不低于账单，无需修复
      */
     public boolean repairSpentFromDb(Long adId, BigDecimal dailyBudget, long dbSpentCents, LocalDate date) {
-        Long result = redis.execute(REPAIR_SCRIPT, keys(adId, date),
+        List<String> dayKeys = keys(adId, date);
+        long effectiveSpent = rememberSpent(dayKeys.get(1), dbSpentCents);
+        Long result = redis.execute(REPAIR_SCRIPT, dayKeys,
                 String.valueOf(toCents(dailyBudget)),
-                String.valueOf(Math.max(0, dbSpentCents)),
+                String.valueOf(effectiveSpent),
                 String.valueOf(keyTtlSeconds()));
         return result != null && result == 1L;
     }
@@ -370,10 +401,13 @@ public class BudgetService {
         List<String> dayKeys = keys(adId, date);
         String limit = String.valueOf(toCents(dailyBudget));
         String ttl = String.valueOf(keyTtlSeconds());
-        Long remainCents = redis.execute(SET_BUDGET_SCRIPT, dayKeys, limit, ttl);
+        String floor = String.valueOf(localSpentFloor.asMap().getOrDefault(dayKeys.get(1), 0L));
+        Long remainCents = redis.execute(SET_BUDGET_SCRIPT, dayKeys, limit, ttl, floor);
         if (Long.valueOf(-1L).equals(remainCents)) {
             long dbSpent = spentCentsFromDb(adId, date);
-            remainCents = redis.execute(SET_BUDGET_SCRIPT, dayKeys, limit, ttl, String.valueOf(dbSpent));
+            long effectiveSpent = rememberSpent(dayKeys.get(1), dbSpent);
+            remainCents = redis.execute(SET_BUDGET_SCRIPT, dayKeys, limit, ttl, floor,
+                    String.valueOf(effectiveSpent));
         }
         if (remainCents == null || remainCents < 0) {
             throw new IllegalStateException("日预算调整未返回有效余额");

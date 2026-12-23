@@ -396,7 +396,8 @@ VIEWER 只读；OPERATOR 可执行控制台写操作；ADMIN 额外可写 `/admi
 ### 7. 预算生命周期
 
 - **扣减**：Lua 原子完成「校验 → 扣减 → 累计消耗」，金额以分存储；`budget` 与 `spent` 两个 key 用同一个日期一次算出，跨零点不会分裂到两天；
-- **冷启动重建**：两个 key 同时丢失（Redis 重启 / FLUSH）时，Lua 返回 `NEEDS_SEED` 而不是按整笔日预算放款；调用方用 `billing_event` 当日汇总 `SET NX` 重建后再重试扣减（DB 查询在 Redis 熔断器之外，避免误开闸）；
+- **冷启动重建**：累计消耗缺失、损坏或落后时，按当天账单与当前实例已确认的最高累计扣款取较大值，恢复余额后再试。记录按广告和自然日隔离，最后更新 26 小时后过期。该保护只覆盖本进程已确认的扣款。多实例、进程重启或扣款响应丢失时，仍需依赖持久化和对账。
+- **修改日预算**：单实例内串行读取最新已提交额度并重算余额。数据库已保存但同步失败时返回 503，可以原值重试。
 - **预热**：检索阶段对候选批量 `SET NX`，本地按「广告 + 日期」去重，避免每个请求重复播种；
 - **耗尽**：余额不足的广告 id 投递本地缓冲，后台批量回写 `ad.status=3`，后续检索直接排除；
 - **复位**：每天 00:05 把昨天及更早标记为 3 的广告恢复为 1；
@@ -407,7 +408,7 @@ VIEWER 只读；OPERATOR 可执行控制台写操作；ADMIN 额外可写 `/admi
 ### 8. 实时频次控制
 
 - **维度与窗口**：`freq:u:{userId}:{yyyyMMddHH}` 是一个用户当前小时的 Hash，field 为 `adId`，value 为成功次数；默认上限 3 次，首次写入时设置 2 小时 TTL，旧小时自动淘汰。
-- **一次裁决**：频次检查在预算之前，扣减成功后在同一脚本内 `HINCRBY`；超限返回 `2`，余额不足返回 `0`，双 key 丢失返回 `-1`，成功返回 `1`。整段只占一次 RTT。
+- **一次裁决**：频次检查在预算之前，扣减成功后在同一脚本内 `HINCRBY`；超限返回 `-2`，余额不足返回 `0`，需重建时返回 `-1`，成功返回累计消耗金额（单位为分）。整段只占一次 RTT。
 - **失败语义**：频次超限的候选直接 fall-through，**不扣预算、不计数、不写 `ad.status=3`**；只有真正余额不足才进入耗尽回写缓冲。
 - **匿名短路**：未传 `userId` 时 Lua 跳过频次分支，热路径不增加任何 Redis 命令。
 - **已知近似**：被限频的候选仍按出价参与排序；若它排第一且后面有可支付候选，二价计算仍会把它当作「有效次高价」。
@@ -603,7 +604,7 @@ src/test/java/com/bidpulse         测试包与主代码一一对应
 mvn test
 ```
 
-默认通过 `@Tag("integration")` 排除所有需要中间件的用例，共 206 个，覆盖：二价定价边界、配置绑定与 Bean Validation、生产密钥守卫、集成测试守卫、Sentinel 熔断语义、消费模板错误分类与载荷冲突/旧记录回填、载荷指纹稳定性（金额 scale / null vs 空串 / 字段变化）、只读池接线与快照事务语义、HTTP 404/415、兜底广告缓存、Kafka 指数退避参数、Kafka 发送失败计数、主题副本与 min.insync.replicas 策略、生产者 acks=all/幂等语义锁、DLT 重放头/跳过/位点语义、控制台 REST 契约、写开关 403、实验开关原子性、只改日预算与只读查询边界、CORS 注册、测试 JVM 东八区守卫、登录/角色矩阵/审计过滤、预算 key 与金额换算、决策轨迹构建与查询边界、幂等键首放/重复/超长/fail-open、数据浏览白名单与参数化 SQL、ArchUnit 分层规则、迁移命名/记录/文档一致性、源码卫生（无 `System.out` / `printStackTrace`）、前端轮询控制器不重叠与最新优先。
+默认通过 `@Tag("integration")` 排除所有需要中间件的用例，共 213 个，覆盖：二价定价边界、配置绑定与 Bean Validation、生产密钥守卫、集成测试守卫、Sentinel 熔断语义、消费模板错误分类与载荷冲突/旧记录回填、载荷指纹稳定性（金额 scale / null vs 空串 / 字段变化）、只读池接线与快照事务语义、HTTP 404/415、兜底广告缓存、Kafka 指数退避参数、Kafka 发送失败计数、主题副本与 min.insync.replicas 策略、生产者 acks=all/幂等语义锁、DLT 重放头/跳过/位点语义、控制台 REST 契约、写开关 403、实验开关原子性、只改日预算与只读查询边界、CORS 注册、测试 JVM 东八区守卫、登录/角色矩阵/审计过滤、预算 key 与金额换算、决策轨迹构建与查询边界、幂等键首放/重复/超长/fail-open、数据浏览白名单与参数化 SQL、ArchUnit 分层规则、迁移命名/记录/文档一致性、源码卫生（无 `System.out` / `printStackTrace`）、前端轮询控制器不重叠与最新优先。
 
 > 注意：用 `-Dtest=<类名>` 单独指定**集成测试类**时，也必须同时激活全量 profile，
 > 否则 surefire 会跑 0 个用例并返回 BUILD SUCCESS：
@@ -611,7 +612,7 @@ mvn test
 
 ### 集成测试（需要中间件）
 
-`BidFlowTest`（5，竞价端到端 + 三消费组落库 + 频次超限不误标耗尽）、`BudgetServiceTest`（21，Lua 扣减、冷启动重建、预算同步与频次用例）、`BudgetReconJobTest`（3，预算对账）、`DltReplayAdminServiceTest`（3，真 Kafka 单条重放/非法报文/越界位点）、`AdAdminTransactionTest`（2，预算变更事务回滚/提交）、`BillingPayloadConflictTest`（5，重复投递/载荷冲突/去重记录过期后的迟到重放/旧账单指纹回填/并发重复投递）、`ConsoleReadPoolTest`（4，双池隔离/只读拒写/只读事务拒写/概览真实查询）、`ConsoleBidTraceIntegrationTest`（2，控制台轨迹落库可回看 + 外部 `/bid` 不采集）与 `IdempotencyRedisTest`（1，真实 Redis 下同 key 第二次 409），共 46 个用例。
+`BidFlowTest`（5，竞价端到端 + 三消费组落库 + 频次超限不误标耗尽）、`BudgetServiceTest`（24，Lua 扣减、冷启动重建、预算同步与频次用例）、`BudgetReconJobTest`（3，预算对账）、`DltReplayAdminServiceTest`（3，真 Kafka 单条重放/非法报文/越界位点）、`AdAdminTransactionTest`（2，预算变更事务回滚/提交）、`BillingPayloadConflictTest`（5，重复投递/载荷冲突/去重记录过期后的迟到重放/旧账单指纹回填/并发重复投递）、`ConsoleReadPoolTest`（4，双池隔离/只读拒写/只读事务拒写/概览真实查询）、`ConsoleBidTraceIntegrationTest`（2，控制台轨迹落库可回看 + 外部 `/bid` 不采集）与 `IdempotencyRedisTest`（1，真实 Redis 下同 key 第二次 409），共 49 个用例。
 
 这些类统一使用 `testsupport/BidPulseIntegrationTest`，隔离分三层：
 
@@ -636,7 +637,7 @@ BIDPULSE_KAFKA_DLT_TOPIC=bidpulse_it_bid_event.DLT \
 mvn verify -Pfull-tests
 ```
 
-加上 206 个纯单测，全量为 252 个用例。`verify` 还会执行 JaCoCo 覆盖率门禁与
+加上 213 个纯单测，全量为 262 个用例。`verify` 还会执行 JaCoCo 覆盖率门禁与
 SpotBugs 静态扫描（阈值与排除规则见 `pom.xml` / `config/spotbugs-exclude.xml`）。
 
 > 用 `-Pfull-tests` 而不是 `-Dsurefire.excludedGroups=none`：Windows 下由 PowerShell 调用 `mvn.cmd` 时，
