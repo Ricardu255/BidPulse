@@ -1,6 +1,7 @@
 package com.bidpulse.admin;
 
 import com.bidpulse.api.BizException;
+import com.bidpulse.api.dto.AdUpsertRequest;
 import com.bidpulse.entity.Ad;
 import com.bidpulse.infra.persistence.AdMapper;
 import com.bidpulse.infra.redis.BudgetService;
@@ -15,8 +16,11 @@ import java.math.BigDecimal;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -53,17 +57,57 @@ class AdAdminServiceTest {
         verify(adMapper).updateDailyBudget(1L, new BigDecimal("200.00"));
         verify(adMapper, never()).updateAd(any());
         verify(budgetService).applyDailyBudget(1L, new BigDecimal("200.00"));
+        verify(candidateCache).invalidateAll();
     }
 
     @Test
-    @DisplayName("预算相同则不写 DB、不写 Redis")
-    void updateDailyBudget_sameValueIsNoop() {
+    @DisplayName("预算相同则不写 DB，但仍重放 Redis 并失效缓存")
+    void updateDailyBudget_sameValueRetriesRedisWithoutDbWrite() {
         when(adMapper.selectById(1L)).thenReturn(ad(1L, new BigDecimal("1000.00")));
 
         service.updateDailyBudget(1L, new BigDecimal("1000.00"));
 
         verify(adMapper, never()).updateDailyBudget(any(), any());
-        verifyNoInteractions(budgetService);
+        verify(budgetService).applyDailyBudget(1L, new BigDecimal("1000.00"));
+        verify(candidateCache).invalidateAll();
+    }
+
+    @Test
+    @DisplayName("Redis 同步失败后原值重试：首次 503 且保留失效，重试不写 DB 但重放 Redis")
+    void updateDailyBudget_failedThenSameValueRetry() {
+        when(adMapper.selectById(1L))
+                .thenReturn(ad(1L, new BigDecimal("1000.00")), ad(1L, new BigDecimal("200.00")));
+        when(adMapper.updateDailyBudget(1L, new BigDecimal("200.00"))).thenReturn(1);
+        when(budgetService.applyDailyBudget(1L, new BigDecimal("200.00")))
+                .thenThrow(new RuntimeException("redis down"))
+                .thenReturn(new BigDecimal("200.00"));
+
+        BizException e = assertThrows(BizException.class,
+                () -> service.updateDailyBudget(1L, new BigDecimal("200.00")));
+        assertEquals(503, e.getStatus());
+        assertTrue(e.getMessage().contains("已保存") && e.getMessage().contains("重试"));
+        verify(candidateCache).invalidateAll();
+
+        service.updateDailyBudget(1L, new BigDecimal("200.00"));
+
+        verify(adMapper, times(1)).updateDailyBudget(1L, new BigDecimal("200.00"));
+        verify(budgetService, times(2)).applyDailyBudget(1L, new BigDecimal("200.00"));
+        verify(candidateCache, times(2)).invalidateAll();
+    }
+
+    @Test
+    @DisplayName("PUT 原样重提：日预算相同也重放 Redis 并失效缓存")
+    void update_sameBudgetResubmissionStillSyncsRedis() {
+        when(adMapper.selectById(1L)).thenReturn(ad(1L, new BigDecimal("200.00")));
+        AdUpsertRequest req = new AdUpsertRequest();
+        req.setDailyBudget(new BigDecimal("200.00"));
+
+        service.update(1L, req);
+
+        verify(adMapper).updateAd(any());
+        verify(adMapper, never()).deleteTargetsByAdId(anyLong());
+        verify(budgetService).applyDailyBudget(1L, new BigDecimal("200.00"));
+        verify(candidateCache).invalidateAll();
     }
 
     @Test

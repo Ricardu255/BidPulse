@@ -117,14 +117,13 @@ public class AdAdminService {
      * {@code DELETE FROM ad_target WHERE ad_id = ?} 走
      * {@code uk_ad_dim(ad_id, dim_type, dim_value)} 的最左前缀，不是全表扫。
      *
-     * <p><b>日预算变更</b>：{@code dailyBudget} 与 DB 原值不同时，事务提交后会把新预算同步到当天
-     * Redis（余额 = max(0, 新日预算 − 今日已消耗)）。否则 Redis 的预算 key 已存在，
-     * 新预算要等次日新 key 播种才生效。同步失败只记日志：DB 已是新值、Redis 仍是旧值，
-     * 再次提交或次日自然恢复，不应回滚已提交的 DB 修改。
+     * <p><b>日预算同步</b>：PUT 是全量替换，无论 {@code dailyBudget} 与 DB 原值是否相同，
+     * 事务提交后都会把预算同步到当天 Redis（余额 = max(0, 新日预算 − 今日已消耗)），
+     * 以支持上次 Redis 同步失败后原样重提恢复。同步失败时 DB 已提交，抛出 503 提示调用方重试。
      */
     @Transactional
     public void update(Long id, AdUpsertRequest req) {
-        Ad existing = mustGet(id);
+        mustGet(id);
 
         Ad patch = new Ad();
         patch.setId(id);
@@ -145,14 +144,11 @@ public class AdAdminService {
             }
         }
 
-        // 日预算变了才同步 Redis，避免每次 PUT 都多一次写
-        if (req.getDailyBudget() != null
-                && (existing.getDailyBudget() == null
-                    || req.getDailyBudget().compareTo(existing.getDailyBudget()) != 0)) {
+        // 先注册缓存失效，再注册 Redis 同步：同步失败抛 503 时失效仍已执行
+        invalidateCacheAfterCommit();
+        if (req.getDailyBudget() != null) {
             syncBudgetAfterCommit(id, req.getDailyBudget());
         }
-
-        invalidateCacheAfterCommit();
         log.info("更新广告 id={} 是否重写定向={}", id, req.getTargets() != null);
     }
 
@@ -166,16 +162,19 @@ public class AdAdminService {
             throw BizException.badRequest("dailyBudget 应不小于 1.00 元");
         }
         Ad existing = mustGet(id);
-        if (existing.getDailyBudget() != null
-                && dailyBudget.compareTo(existing.getDailyBudget()) == 0) {
-            return;
+        boolean changed = existing.getDailyBudget() == null
+                || dailyBudget.compareTo(existing.getDailyBudget()) != 0;
+        if (changed) {
+            int updated = adMapper.updateDailyBudget(id, dailyBudget);
+            if (updated == 0) {
+                throw BizException.notFound("广告不存在: id=" + id);
+            }
         }
-        int updated = adMapper.updateDailyBudget(id, dailyBudget);
-        if (updated == 0) {
-            throw BizException.notFound("广告不存在: id=" + id);
-        }
+        // 预算相同不写 DB，但仍重放 Redis 与失效缓存，支持上次同步失败后的原值重试
+        invalidateCacheAfterCommit();
         syncBudgetAfterCommit(id, dailyBudget);
-        log.info("只更新广告 id={} 日预算为 {}，事务提交后同步当天 Redis", id, dailyBudget);
+        log.info("只更新广告 id={} 日预算为 {}（DB 是否变更={}），事务提交后同步当天 Redis",
+                id, dailyBudget, changed);
     }
 
     /**
@@ -190,9 +189,10 @@ public class AdAdminService {
                 BigDecimal remain = budgetService.applyDailyBudget(id, dailyBudget);
                 log.info("广告 id={} 日预算变更为 {}，当日 Redis 余额重算为 {} 元", id, dailyBudget, remain);
             } catch (Exception e) {
-                // best-effort：DB 已是新预算，Redis 仍是旧值；再次提交或次日新 key 自然恢复
-                log.warn("广告 id={} 日预算同步 Redis 失败（DB 已生效，Redis 仍为旧值）: {}",
+                log.warn("广告 id={} 日预算同步 Redis 失败（DB 已生效，Redis 状态待确认）: {}",
                         id, e.getMessage());
+                throw BizException.unavailable(
+                        "广告 id=" + id + " 日预算已保存到数据库，但同步 Redis 失败，请重试");
             }
         };
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
