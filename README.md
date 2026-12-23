@@ -1,7 +1,7 @@
 # BidPulse · 广告竞价投放
 
-> **第一次阅读**：先看本文件的「零、这个程序是做什么的」和「四、快速开始」；想看代码结构直接跳 [`docs/architecture.md`](docs/architecture.md)。
-> [文档导航](docs/README.md) 汇总启动、架构、表结构和验证入口。
+> 第一次阅读可以从[架构总览](#三架构总览)和[快速开始](#四快速开始)入手。
+>
 > **参与开发**：分支、测试矩阵、迁移与控制台写接口规则见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
 
 **目录**：
@@ -48,7 +48,7 @@ BidPulse 是一个 **RTB（Real-Time Bidding，实时竞价）广告投放引擎
 
 ### 控制台预览
 
-![BidPulse Console 首页](docs/images/console-overview.png)
+![BidPulse Console 首页](.github/assets/console-overview.png)
 
 > 首页集中展示今日请求、兜底率、P95、消耗、健康/熔断、最近结果分布、近 30 分钟趋势和最近竞价。
 > 其余页面（登录、模拟竞价、广告管理、预算与频次、运行监控、数据查询、演示开关、审计日志）见 `console-ui/README.md`。
@@ -563,10 +563,9 @@ src/test/java/com/bidpulse         测试包与主代码一一对应
 
 - `sql/`：`all-schema.sql`（全新库 baseline）+ `migrations/`（存量库 append-only 迁移）+ `seed-demo.sql`（轻量演示造数）
 - `tools/`：大规模造数脚本、SQL 基准、兜底率压测、`init-it-db.sh`（初始化 `_it` 测试库）、`check-secrets.sh`（密钥扫描）
-- `docs/` 存放文档导航、架构说明与控制台截图。
 - `data/`：`tools/` 生成的本地数据（gitignored，不入库）
 
-请求流程、关键源码和对应测试见[架构说明](docs/architecture.md)。
+竞价流程见 [BidService](src/main/java/com/bidpulse/bid/BidService.java)，端到端测试见 [BidFlowTest](src/test/java/com/bidpulse/BidFlowTest.java)。
 
 ---
 

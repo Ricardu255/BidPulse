@@ -6,7 +6,6 @@
 !/src/
 !/tools/
 !/console-ui/
-!/docs/
 !/config/
 # .github 必须放行，否则 CI workflow（ci.yml）推不上 GitHub、永不触发
 !/.github/
@@ -24,14 +23,14 @@ src/main/resources/static/console/
 /target/
 
 # 本地文档与图片，不上传
-/docs/local/
+/docs/
 *.jpg
 *.jpeg
 *.png
 *.gif
 *.webp
 *.bmp
-!docs/images/*.png
+!/.github/assets/console-overview.png
 
 # 本地环境变量与密钥：只保留模板
 .env
