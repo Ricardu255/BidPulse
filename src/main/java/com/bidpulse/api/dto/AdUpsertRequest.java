@@ -51,7 +51,7 @@ public class AdUpsertRequest {
 
     /** 单次展示出价（元），与 ad.bid DECIMAL(10,4) 对齐 */
     @NotNull(message = "不能为空")
-    @DecimalMin(value = "0.0001", message = "应大于 0")
+    @DecimalMin(value = "0.01", message = "应不小于 0.01 元")
     @Digits(integer = 6, fraction = 4, message = "整数位最多 6 位、小数位最多 4 位")
     private BigDecimal bid;
 

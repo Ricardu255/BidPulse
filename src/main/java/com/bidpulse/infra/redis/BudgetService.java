@@ -227,6 +227,11 @@ public class BudgetService {
     private DeductResult deductResult(Long adId, BigDecimal dailyBudget, BigDecimal amount,
                                       LocalDate date, String userId, LocalDateTime time) {
         BidPulseProperties.Frequency cfg = props.getFrequency();
+        // 零或负分会导致空扣/反向加钱，必须在访问 Redis 前拒绝
+        long amountCents = toCents(amount);
+        if (amountCents <= 0) {
+            throw new IllegalArgumentException("扣减金额必须为正整数分: " + amountCents);
+        }
         // userId 为空 = 匿名流量：没有稳定的用户维度，直接跳过频次逻辑，
         // 避免把大量匿名请求挤进同一个 "null" 计数器。
         boolean freqEnabled = cfg.isEnabled() && userId != null && !userId.isBlank();
@@ -236,7 +241,7 @@ public class BudgetService {
         keys.add(freqKey(freqEnabled ? userId : "__none__", time));
 
         Long result = redis.execute(DEDUCT_SCRIPT, keys,
-                String.valueOf(toCents(amount)),
+                String.valueOf(amountCents),
                 String.valueOf(toCents(dailyBudget)),
                 String.valueOf(keyTtlSeconds()),
                 freqEnabled ? "1" : "0",
