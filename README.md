@@ -40,7 +40,7 @@ BidPulse 是一个 **RTB（Real-Time Bidding，实时竞价）广告投放引擎
 
 - **并发不超扣**：预算扣减放在 Redis Lua 里原子执行；
 - **故障不空广告**：超时、熔断、依赖故障都收敛到三级兜底；
-- **计费不丢账**：Kafka 至少一次 + `processed_event` 幂等 + DLT 重放 + 预算对账；
+- **计费事件恢复**：Kafka 至少一次 + `processed_event` 幂等 + DLT 重放 + 预算对账；
 - **可演示、可排查**：独立控制台展示竞价、预算/频次、异步链路、数据表与运行时开关。
 
 **它不是**：完整广告平台、生产级集群方案、真实广告主/素材审核系统。单实例、Kafka RF=1、Redis 未开持久化，
@@ -60,7 +60,7 @@ BidPulse 是一个 **RTB（Real-Time Bidding，实时竞价）广告投放引擎
 - **实时频次控制**：请求可携带可选 `userId`，按「用户 × 广告 × 自然小时」限频（默认 3 次/小时）；频次校验与预算扣减合并在同一个 Lua 内一次原子裁决，超限只跳过候选，不扣预算、不计数、不误标耗尽；匿名流量整段短路，不增加 Redis 操作。
 - **二价（Vickrey）计费**：成交价 = `min(胜出价, 次高价 + 最小加价)`；预算不足的候选自动 fall-through。
 - **超时 + 分层熔断 + 兜底**：总预算 1000ms；DB 超时下沉到 `MAX_EXECUTION_TIME(800)` + MyBatis timeout；Redis 用 Lettuce 200ms；DB / Redis 各自独立熔断；任何失败收敛到兜底广告，绝不返回空。
-- **计费事件 Outbox 化**：主链路只把事件 µs 级写入内存缓冲（队列满同步兜底 INSERT），后台批量落 `bid_event_outbox` 表，中继任务同步发送 Kafka、broker 确认后才删除——Kafka 故障期间事件只在本表堆积、恢复后续传，「计费不丢账」从 fire-and-forget 升级为 DB 至少一次 + 对账双保险；
+- **计费事件 Outbox 化**：主链路只把事件 µs 级写入内存缓冲（队列满同步兜底 INSERT），后台批量落 `bid_event_outbox` 表，中继任务同步发送 Kafka、broker 确认后才删除——Kafka 故障期间事件只在本表堆积、恢复后续传，写入 Outbox 表后可重投并由消费端去重；
 - **候选检索读缓存**：定向签名 → 候选列表的 Caffeine 缓存，TTL 按键哈希确定性抖动（100%~130%）防雪崩，single-flight 防击穿（锁 finally 释放），管理端写路径在事务 afterCommit 全量失效；耗尽状态靠 TTL 收敛（正确性由 Redis Lua 保证）；
 - **Kafka 旁路不可丢**：`acks=all` + 幂等生产者 + 手动 ack；三消费组共用 `processed_event` 幂等去重，并用 SHA-256 载荷指纹区分「正常重投」与「同一 eventId 的恶意/错误改写」——同载荷跳过，不同载荷直接进 DLT，绝不覆盖已有账单；失败按 1s→2s→4s→8s→16s 指数退避（约 31s）后进入 `bid_event.DLT`；DLT 消息由定时任务限量重放回主主题（带重放次数头，超过上限留待人工）。
 - **可丢明细异步落库**：竞价明细走本地有界队列，500 条或 200ms 批量刷盘，队列满直接丢，绝不阻塞主链路。
@@ -375,6 +375,7 @@ VIEWER 只读；OPERATOR 可执行控制台写操作；ADMIN 额外可写 `/admi
 
 ### 5. 计费事件 Outbox：先落库后投递 + 幂等 + 死信
 
+- 队列满且同步写库失败时，将事件临时写入 `var/outbox/topic-<Kafka 主题>`。每 5 秒尝试重放最多 100 条，数据库仍不可用时保留文件。可用 `BIDPULSE_OUTBOX_SPILL_DIR` 指向专用持久目录，不同环境请隔离。文件包含用户标识等原始事件数据，请限制目录访问权限并监控磁盘空间及 `bidpulse.outbox.spill.failures`。进程在内存缓冲刷出前退出、磁盘写入失败或目录丢失仍可能丢事件。
 - 生产链路：`/bid` 只做 µs 级 `offer()`（队列满同步兜底 INSERT，丢账不可接受而慢一拍可以）→ 缓冲攒批写 `bid_event_outbox`（`uk_event_id` 幂等）→ 中继任务每 500ms 按 id 升序取一批、并发异步派发并等待各自确认（确认超时 `bidpulse.outbox.send-timeout-ms`）→ 只对 broker 确认成功的行执行 DELETE；崩溃窗口内的重投由消费端 `processed_event` 幂等吸收；
 - 堆积可观测：gauge `bidpulse.outbox.backlog` 持续增长说明 Kafka 链路故障；
 - 生产者：`acks=all` + 幂等 + `max.block.ms=3000`（`/bid` 已走 Outbox 不直接发 Kafka；3s 为后台中继与 DLT 重放的冷启动元数据拉取留出余量）；

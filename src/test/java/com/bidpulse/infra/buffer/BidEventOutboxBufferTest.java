@@ -7,16 +7,24 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -185,5 +193,75 @@ class BidEventOutboxBufferTest {
         assertEquals("evt-good", captor.getValue().get(0)[0]);
         assertEquals(1.0, meterRegistry.counter(BidEventOutboxBuffer.SERIALIZE_FAILURES_METRIC).count());
         buffer.destroy();
+    }
+
+    @Test
+    @DisplayName("队列满且同步写库失败时落盘，DB 恢复后新实例重放并删除文件")
+    void queueFullSyncFailureSpillsAndReplaysFromNewInstance(@TempDir Path tempDir) throws Exception {
+        Path spillDir = tempDir.resolve("outbox");
+        BidPulseProperties small = new BidPulseProperties();
+        small.getOutbox().setQueueCap(100);
+        small.getOutbox().setBatchSize(10);
+        small.getOutbox().setFlushMs(10);
+        small.getOutbox().setSpillDir(spillDir.toString());
+        BidEventOutboxBuffer buffer = new BidEventOutboxBuffer(jdbc, mapper, meterRegistry, small);
+
+        CountDownLatch flushEntered = new CountDownLatch(1);
+        CountDownLatch releaseFlush = new CountDownLatch(1);
+        when(jdbc.batchUpdate(anyString(), anyList())).thenAnswer(inv -> {
+            flushEntered.countDown();
+            assertTrue(releaseFlush.await(5, TimeUnit.SECONDS), "测试应在超时前释放刷盘");
+            List<?> rows = inv.getArgument(1);
+            return new int[rows.size()];
+        });
+        when(jdbc.update(anyString(), any(), any(), any()))
+                .thenThrow(new IllegalStateException("db down"));
+        buffer.afterPropertiesSet();
+        try {
+            assertFalse(Files.exists(spillDir), "启动时不应创建落盘目录");
+
+            buffer.enqueue(event("evt-first"));
+            assertTrue(flushEntered.await(3, TimeUnit.SECONDS), "后台线程应阻塞在刷盘");
+            for (int i = 0; i < 103; i++) {
+                buffer.enqueue(event("evt-" + i));
+            }
+
+            assertEquals(3.0, meterRegistry.counter(BidEventOutboxBuffer.SYNC_FALLBACK_METRIC).count());
+            assertEquals(3.0, meterRegistry.counter(BidEventOutboxBuffer.SYNC_INSERT_FAILURES_METRIC).count());
+            assertEquals(0.0, meterRegistry.counter(BidEventOutboxBuffer.SPILL_FAILURES_METRIC).count());
+            List<Path> spilled;
+            try (Stream<Path> files = Files.list(spillDir)) {
+                spilled = files.filter(p -> p.getFileName().toString().endsWith(".json")).toList();
+            }
+            assertEquals(3, spilled.size());
+            assertTrue(spilled.stream().noneMatch(p -> p.getFileName().toString().contains("evt-")));
+
+            buffer.retrySpilled(); // DB 仍不可用，文件应保留
+        } finally {
+            releaseFlush.countDown();
+            buffer.destroy();
+        }
+
+        Path unrelated = Files.writeString(spillDir.resolve("other.json"), "{}");
+        JdbcTemplate recoveredJdbc = mock(JdbcTemplate.class);
+        BidEventOutboxBuffer recovered = new BidEventOutboxBuffer(recoveredJdbc, mapper, meterRegistry, small);
+        recovered.retrySpilled();
+
+        ArgumentCaptor<Object> idCaptor = ArgumentCaptor.forClass(Object.class);
+        ArgumentCaptor<Object> partCaptor = ArgumentCaptor.forClass(Object.class);
+        ArgumentCaptor<Object> payloadCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(recoveredJdbc, times(3)).update(anyString(),
+                idCaptor.capture(), partCaptor.capture(), payloadCaptor.capture());
+        Set<String> ids = new HashSet<>();
+        for (int i = 0; i < 3; i++) {
+            String id = (String) idCaptor.getAllValues().get(i);
+            ids.add(id);
+            assertEquals("1001", partCaptor.getAllValues().get(i));
+            assertEquals(mapper.writeValueAsString(event(id)), payloadCaptor.getAllValues().get(i));
+        }
+        assertEquals(Set.of("evt-100", "evt-101", "evt-102"), ids);
+        try (Stream<Path> files = Files.list(spillDir)) {
+            assertEquals(List.of(unrelated), files.toList(), "成功重放后只删除本组件的落盘文件");
+        }
     }
 }
