@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 
@@ -51,11 +53,13 @@ class AdAdminServiceTest {
         Ad ad = ad(1L, new BigDecimal("1000.00"));
         when(adMapper.selectById(1L)).thenReturn(ad);
         when(adMapper.updateDailyBudget(1L, new BigDecimal("200.00"))).thenReturn(1);
+        when(adMapper.selectDailyBudgetById(1L)).thenReturn(new BigDecimal("200.00"));
 
         service.updateDailyBudget(1L, new BigDecimal("200.00"));
 
         verify(adMapper).updateDailyBudget(1L, new BigDecimal("200.00"));
         verify(adMapper, never()).updateAd(any());
+        verify(adMapper).selectDailyBudgetById(1L);
         verify(budgetService).applyDailyBudget(1L, new BigDecimal("200.00"));
         verify(candidateCache).invalidateAll();
     }
@@ -64,6 +68,7 @@ class AdAdminServiceTest {
     @DisplayName("预算相同则不写 DB，但仍重放 Redis 并失效缓存")
     void updateDailyBudget_sameValueRetriesRedisWithoutDbWrite() {
         when(adMapper.selectById(1L)).thenReturn(ad(1L, new BigDecimal("1000.00")));
+        when(adMapper.selectDailyBudgetById(1L)).thenReturn(new BigDecimal("1000.00"));
 
         service.updateDailyBudget(1L, new BigDecimal("1000.00"));
 
@@ -78,6 +83,7 @@ class AdAdminServiceTest {
         when(adMapper.selectById(1L))
                 .thenReturn(ad(1L, new BigDecimal("1000.00")), ad(1L, new BigDecimal("200.00")));
         when(adMapper.updateDailyBudget(1L, new BigDecimal("200.00"))).thenReturn(1);
+        when(adMapper.selectDailyBudgetById(1L)).thenReturn(new BigDecimal("200.00"));
         when(budgetService.applyDailyBudget(1L, new BigDecimal("200.00")))
                 .thenThrow(new RuntimeException("redis down"))
                 .thenReturn(new BigDecimal("200.00"));
@@ -91,6 +97,7 @@ class AdAdminServiceTest {
         service.updateDailyBudget(1L, new BigDecimal("200.00"));
 
         verify(adMapper, times(1)).updateDailyBudget(1L, new BigDecimal("200.00"));
+        verify(adMapper, times(2)).selectDailyBudgetById(1L);
         verify(budgetService, times(2)).applyDailyBudget(1L, new BigDecimal("200.00"));
         verify(candidateCache, times(2)).invalidateAll();
     }
@@ -99,6 +106,7 @@ class AdAdminServiceTest {
     @DisplayName("PUT 原样重提：日预算相同也重放 Redis 并失效缓存")
     void update_sameBudgetResubmissionStillSyncsRedis() {
         when(adMapper.selectById(1L)).thenReturn(ad(1L, new BigDecimal("200.00")));
+        when(adMapper.selectDailyBudgetById(1L)).thenReturn(new BigDecimal("200.00"));
         AdUpsertRequest req = new AdUpsertRequest();
         req.setDailyBudget(new BigDecimal("200.00"));
 
@@ -107,6 +115,49 @@ class AdAdminServiceTest {
         verify(adMapper).updateAd(any());
         verify(adMapper, never()).deleteTargetsByAdId(anyLong());
         verify(budgetService).applyDailyBudget(1L, new BigDecimal("200.00"));
+        verify(candidateCache).invalidateAll();
+    }
+
+    @Test
+    @DisplayName("afterCommit 回调逆序：同步时串行重读最新已提交预算，绝不写回旧快照")
+    void updateDailyBudget_reorderedCommitCallbacksNeverWriteStaleBudget() {
+        when(adMapper.selectById(1L))
+                .thenReturn(ad(1L, new BigDecimal("1000.00")))
+                .thenReturn(ad(1L, new BigDecimal("200.00")));
+        when(adMapper.updateDailyBudget(1L, new BigDecimal("200.00"))).thenReturn(1);
+        when(adMapper.updateDailyBudget(1L, new BigDecimal("300.00"))).thenReturn(1);
+        when(adMapper.selectDailyBudgetById(1L)).thenReturn(new BigDecimal("300.00"));
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.updateDailyBudget(1L, new BigDecimal("200.00"));
+            var first = TransactionSynchronizationManager.getSynchronizations();
+            TransactionSynchronizationManager.clearSynchronization();
+            TransactionSynchronizationManager.initSynchronization();
+            service.updateDailyBudget(1L, new BigDecimal("300.00"));
+            TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+            first.forEach(TransactionSynchronization::afterCommit);
+
+            verify(adMapper, times(2)).selectDailyBudgetById(1L);
+            verify(budgetService, times(2)).applyDailyBudget(1L, new BigDecimal("300.00"));
+            verify(budgetService, never()).applyDailyBudget(1L, new BigDecimal("200.00"));
+            verify(candidateCache, times(2)).invalidateAll();
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    @Test
+    @DisplayName("同步时广告已被删除：跳过 Redis 写入并保留缓存失效")
+    void updateDailyBudget_skipsRedisWhenAdDeletedBeforeSync() {
+        when(adMapper.selectById(1L)).thenReturn(ad(1L, new BigDecimal("1000.00")));
+        when(adMapper.updateDailyBudget(1L, new BigDecimal("200.00"))).thenReturn(1);
+        when(adMapper.selectDailyBudgetById(1L)).thenReturn(null);
+
+        service.updateDailyBudget(1L, new BigDecimal("200.00"));
+
+        verify(adMapper).selectDailyBudgetById(1L);
+        verifyNoInteractions(budgetService);
         verify(candidateCache).invalidateAll();
     }
 
