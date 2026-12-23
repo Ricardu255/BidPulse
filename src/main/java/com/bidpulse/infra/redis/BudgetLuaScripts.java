@@ -27,7 +27,8 @@ final class BudgetLuaScripts {
      * ARGV[5] = 频次 Hash 的 field（adId）
      * ARGV[6] = 每小时最大成交次数
      * ARGV[7] = 频次 key 的 TTL(秒)
-     * 返回：1 = 扣减成功；0 = 余额不足；-1 = spent 缺失（状态不完整），需要 DB 重建；2 = 频次超限。
+     * ARGV[8] = 本实例已确认的最低消耗(分)
+     * 返回：>0 = 扣减成功且值为累计消耗(分)；0 = 余额不足；-1 = spent 缺失（状态不完整），需要 DB 重建；-2 = 频次超限。
      */
     private static final String DEDUCT_LUA =
             // 先做频次判断：被频次拦下时不触碰预算 key，也不会走到 NEEDS_SEED 的 DB 重建。
@@ -42,7 +43,7 @@ final class BudgetLuaScripts {
             "    end\n" +
             "    local count = tonumber(rawCount)\n" +
             "    if count >= tonumber(ARGV[6]) then\n" +
-            "      return 2\n" +
+            "      return -2\n" +
             "    end\n" +
             "  end\n" +
             "end\n" +
@@ -51,16 +52,9 @@ final class BudgetLuaScripts {
             // spent 缺失：无法知道今天已经花掉多少，绝不能按「整笔日预算」放款。
             // 即使 budget key 碰巧存在（历史版本预热遗留 / 人工写入），它也不能作为
             // 「已消耗为 0」的依据；一律返回 -1 用 billing_event 当日汇总重建后重试。
-            "if not spentRaw then\n" +
-            "  return -1\n" +
-            "end\n" +
+            "local spent = spentRaw and string.match(spentRaw, '^%d+$') and tonumber(spentRaw)\n" +
+            "if not spent or spent < tonumber(ARGV[8]) then return -1 end\n" +
             "local ttl = tonumber(ARGV[3])\n" +
-            // spent 可能是非整数脏值（人工改 key / 迁移残留）：
-            // tonumber 失败按 0 处理，并向下取整、钳到非负，保证后续写回的一定是合法整数。
-            "local spent = tonumber(spentRaw)\n" +
-            "if not spent then spent = 0 end\n" +
-            "spent = math.floor(spent)\n" +
-            "if spent < 0 then spent = 0 end\n" +
             "if not bal then\n" +
             // budget key 单独丢失（重启 / FLUSH / 淘汰），此时 spent 还在：
             // 用 spent 反推当日真实剩余，避免已经花掉的钱被重新放出。
@@ -75,14 +69,11 @@ final class BudgetLuaScripts {
             "  return 0\n" +
             "end\n" +
             "redis.call('DECRBY', KEYS[1], amt)\n" +
-            // spent 的 TTL 必须与 budget 对齐：若 spent 先过期，下一次扣减会把它重建为 0，
-            // applyDailyBudget 就会按「今日未消费」重新放款。用 budget 的实际剩余 TTL 同步；
-            // TTL <= 0（无过期 / 即将过期）时退回配置的全量 TTL。
-            // 直接 SET「已消耗 + 本次」而不是 INCRBY：脚本报错不会回滚已执行的 DECRBY，
-            // 脏值上 INCRBY 失败会变成「预算已扣、消耗没记」，所以这里顺手把脏值覆盖掉。
+            // 对齐两个键的过期时间，避免 spent 提前失效引起不必要的账单重建。
             "local spentTtl = redis.call('TTL', KEYS[1])\n" +
             "if spentTtl < 1 then spentTtl = ttl end\n" +
-            "redis.call('SET', KEYS[2], spent + amt, 'EX', spentTtl)\n" +
+            "local newSpent = spent + amt\n" +
+            "redis.call('SET', KEYS[2], newSpent, 'EX', spentTtl)\n" +
             // 只有扣减成功才计数：余额不足/需要重建都不占用用户的频次额度。
             // 首次创建 field 时才设 TTL，避免每次成交都延长整个小时键的寿命。
             "if ARGV[4] == '1' then\n" +
@@ -91,7 +82,8 @@ final class BudgetLuaScripts {
             "    redis.call('EXPIRE', KEYS[3], tonumber(ARGV[7]))\n" +
             "  end\n" +
             "end\n" +
-            "return 1\n";
+            // 成功时返回累计消耗(分)，供单实例本地缓存记录已确认消耗的下界。
+            "return newSpent\n";
 
     static final RedisScript<Long> DEDUCT_SCRIPT = new DefaultRedisScript<>(DEDUCT_LUA, Long.class);
 
@@ -100,34 +92,35 @@ final class BudgetLuaScripts {
      * KEYS[1] = budget:{adId}:{date}
      * KEYS[2] = spent:{adId}:{date}
      * ARGV[1] = 日预算(分)
-     * ARGV[2] = DB 当日已消耗(分)
+     * ARGV[2] = DB 当日已消耗(分)；负数为哨兵，表示 spent 必须已存在，缺失/脏值时不写入并返回 -1
      * ARGV[3] = key TTL(秒)
-     * 返回：播种后（或并发请求已写入）的剩余额度(分)。
+     * 返回：播种后（或并发请求已写入）的剩余额度(分)；哨兵遇到 spent 缺失/脏值时返回 -1。
      *
      * <p><b>以 spent 是否存在作为「状态是否可信」的判据</b>：
      * <ul>
-     *   <li>spent 缺失（双 key 丢失，或历史遗留只有 budget）：budget 不可信，
-     *       按 DB 账单覆盖写入两个 key；</li>
-     *   <li>spent 已存在（并发请求已播种，或 Redis 里仍有有效状态）：绝不覆盖现有 spent，
+     *   <li>spent 缺失或非规范非负整数（双 key 丢失、历史遗留只有 budget、脏值）：
+     *       budget 不可信，按 DB 账单覆盖写入两个 key；哨兵模式直接放弃，避免竞态下把 spent 播成 0；</li>
+     *   <li>spent 已存在且不低于恢复值时，保留现有 spent，
      *       只用 NX 补齐缺失的 budget（按「日预算 − 当前 spent」反推），保留并发扣减结果。</li>
      * </ul>
      * 判据与写入都在同一个 Lua 内原子完成，避免「检查时缺失 → 写入时已被并发建立」的竞态。
      */
     private static final String SEED_LUA =
             "local daily = tonumber(ARGV[1])\n" +
-            "local dbSpent = math.floor(tonumber(ARGV[2]) or 0)\n" +
-            "if dbSpent < 0 then dbSpent = 0 end\n" +
+            "local dbSpent = tonumber(ARGV[2])\n" +
             "local ttl = tonumber(ARGV[3])\n" +
             "local spentRaw = redis.call('GET', KEYS[2])\n" +
-            "if not spentRaw then\n" +
+            // spent 必须是规范非负整数；脏值按缺失处理，避免被当成 0 参与播种。
+            "local spent = spentRaw and string.match(spentRaw, '^%d+$') and tonumber(spentRaw)\n" +
+            "if not spent or spent < dbSpent then\n" +
+            "  if dbSpent < 0 then return -1 end\n" +
             "  local bal = daily - dbSpent\n" +
             "  if bal < 0 then bal = 0 end\n" +
             "  redis.call('SET', KEYS[1], bal, 'EX', ttl)\n" +
             "  redis.call('SET', KEYS[2], dbSpent, 'EX', ttl)\n" +
             "  return bal\n" +
             "end\n" +
-            "local spent = math.floor(tonumber(spentRaw) or 0)\n" +
-            "if spent < 0 then spent = 0 end\n" +
+            "spent = math.floor(spent)\n" +
             "local bal = daily - spent\n" +
             "if bal < 0 then bal = 0 end\n" +
             "redis.call('SET', KEYS[1], bal, 'EX', ttl, 'NX')\n" +
@@ -171,7 +164,8 @@ final class BudgetLuaScripts {
      * KEYS[2] = spent:{adId}:{date}  累计消耗(分)
      * ARGV[1] = 新日预算(分)
      * ARGV[2] = key TTL(秒)
-     * ARGV[3] = 仅在恢复时提供当天账单汇总(分)
+     * ARGV[3] = 本实例已确认的最低消耗(分)
+     * ARGV[4] = 仅在恢复时提供合并账单后的消耗(分)
      * 返回：剩余额度(分)，或 -1 表示需要查询账单
      *
      * <p>用「新日预算 − 今日已消耗」而不是直接写入新日预算，否则会把当天已经花掉的钱重新放出来。
@@ -182,8 +176,8 @@ final class BudgetLuaScripts {
             // 已花金额缺失时先查账。第二次进入时合并查询期间的并发扣款，只升不降。
             "local raw = redis.call('GET', KEYS[2])\n" +
             "local spent = raw and string.match(raw, '^%d+$') and tonumber(raw)\n" +
-            "if not spent and not ARGV[3] then return -1 end\n" +
-            "spent = math.max(spent or 0, tonumber(ARGV[3]) or 0)\n" +
+            "if (not spent or spent < tonumber(ARGV[3])) and not ARGV[4] then return -1 end\n" +
+            "spent = math.max(spent or 0, tonumber(ARGV[4]) or 0)\n" +
             "local remain = tonumber(ARGV[1]) - spent\n" +
             "if remain < 0 then remain = 0 end\n" +
             "local ttl = tonumber(ARGV[2])\n" +
