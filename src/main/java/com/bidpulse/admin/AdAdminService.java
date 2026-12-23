@@ -118,7 +118,7 @@ public class AdAdminService {
      * {@code uk_ad_dim(ad_id, dim_type, dim_value)} 的最左前缀，不是全表扫。
      *
      * <p><b>日预算同步</b>：PUT 是全量替换，无论 {@code dailyBudget} 与 DB 原值是否相同，
-     * 事务提交后都会把预算同步到当天 Redis（余额 = max(0, 新日预算 − 今日已消耗)），
+     * 事务提交后都会把预算同步到当天 Redis（余额 = max(0, 最新已提交日预算 − 今日已消耗)），
      * 以支持上次 Redis 同步失败后原样重提恢复。同步失败时 DB 已提交，抛出 503 提示调用方重试。
      */
     @Transactional
@@ -147,7 +147,7 @@ public class AdAdminService {
         // 先注册缓存失效，再注册 Redis 同步：同步失败抛 503 时失效仍已执行
         invalidateCacheAfterCommit();
         if (req.getDailyBudget() != null) {
-            syncBudgetAfterCommit(id, req.getDailyBudget());
+            syncBudgetAfterCommit(id);
         }
         log.info("更新广告 id={} 是否重写定向={}", id, req.getTargets() != null);
     }
@@ -172,29 +172,20 @@ public class AdAdminService {
         }
         // 预算相同不写 DB，但仍重放 Redis 与失效缓存，支持上次同步失败后的原值重试
         invalidateCacheAfterCommit();
-        syncBudgetAfterCommit(id, dailyBudget);
+        syncBudgetAfterCommit(id);
         log.info("只更新广告 id={} 日预算为 {}（DB 是否变更={}），事务提交后同步当天 Redis",
                 id, dailyBudget, changed);
     }
 
     /**
-     * 广告日预算变更后，把新额度同步到当天 Redis。
+     * 广告日预算变更后，把最新已提交额度同步到当天 Redis。
      *
      * <p>注册到事务 {@code afterCommit}：DB 回滚时绝不能留下「Redis 已改、DB 未改」的状态，
      * 否则会在 key 的整个 TTL（默认 2 天）内按错误预算计费。
+     * 注意：这里只捕获广告 id，不捕获事务内的 dailyBudget 快照，避免乱序回调把旧值写进 Redis。
      */
-    private void syncBudgetAfterCommit(Long id, BigDecimal dailyBudget) {
-        Runnable apply = () -> {
-            try {
-                BigDecimal remain = budgetService.applyDailyBudget(id, dailyBudget);
-                log.info("广告 id={} 日预算变更为 {}，当日 Redis 余额重算为 {} 元", id, dailyBudget, remain);
-            } catch (Exception e) {
-                log.warn("广告 id={} 日预算同步 Redis 失败（DB 已生效，Redis 状态待确认）: {}",
-                        id, e.getMessage());
-                throw BizException.unavailable(
-                        "广告 id=" + id + " 日预算已保存到数据库，但同步 Redis 失败，请重试");
-            }
-        };
+    private void syncBudgetAfterCommit(Long id) {
+        Runnable apply = () -> syncBudgetFromLatest(id);
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
@@ -204,6 +195,25 @@ public class AdAdminService {
             });
         } else {
             apply.run();
+        }
+    }
+
+    /**
+     * 单实例演示用：仅对管理端少见的预算同步做 JVM 内串行化，不锁 /bid 扣减流量。
+     *
+     * <p>临界区内必须重新查询最新已提交的 daily_budget（Mapper 专用 @Select 且禁用缓存），
+     * 再把这个实际值写入 Redis；绝不复用事务内捕获的旧值。若广告已被删除则直接跳过。
+     * 同步失败仍抛 503，让调用方知道 DB 已生效但 Redis 需重试。
+     */
+    private synchronized void syncBudgetFromLatest(Long id) {
+        try {
+            BigDecimal latest = adMapper.selectDailyBudgetById(id);
+            if (latest != null) {
+                budgetService.applyDailyBudget(id, latest);
+            }
+        } catch (Exception e) {
+            log.warn("广告 id={} 预算已保存，同步 Redis 失败: {}", id, e.getMessage());
+            throw BizException.unavailable("广告日预算已保存到数据库，投放额度同步失败，请重试");
         }
     }
 

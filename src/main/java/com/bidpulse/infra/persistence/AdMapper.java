@@ -1,7 +1,9 @@
 package com.bidpulse.infra.persistence;
 
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.math.BigDecimal;
@@ -87,6 +89,14 @@ public interface AdMapper {
 
     /** 按主键查广告，不存在返回 null */
     Ad selectById(@Param("id") Long id);
+
+    /**
+     * 管理端同步预算专用：只读取最新已提交的日预算，绕过 MyBatis 一/二级缓存。
+     * 返回 null 表示广告记录已不存在（已删除），调用方应跳过 Redis 写入。
+     */
+    @Select("SELECT daily_budget FROM ad WHERE id = #{id}")
+    @Options(useCache = false, flushCache = Options.FlushCachePolicy.TRUE)
+    BigDecimal selectDailyBudgetById(@Param("id") Long id);
 
     /** 列表总数，筛选条件与 selectPage 完全一致，保证 total 与当页数据同源 */
     long countBy(@Param("q") AdQuery q);
