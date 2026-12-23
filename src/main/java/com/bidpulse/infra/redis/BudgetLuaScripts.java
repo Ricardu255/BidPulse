@@ -163,17 +163,19 @@ final class BudgetLuaScripts {
      * KEYS[2] = spent:{adId}:{date}  累计消耗(分)
      * ARGV[1] = 新日预算(分)
      * ARGV[2] = key TTL(秒)
-     * 返回：重算后的剩余额度(分)
+     * ARGV[3] = 仅在恢复时提供当天账单汇总(分)
+     * 返回：剩余额度(分)，或 -1 表示需要查询账单
      *
      * <p>用「新日预算 − 今日已消耗」而不是直接写入新日预算，否则会把当天已经花掉的钱重新放出来。
      * 读取 spent 与写入 budget 必须在一个 Lua 内原子完成，否则会与并发扣减形成
      * 「读旧值 → 覆盖写」，把期间发生的一次扣减直接抹掉。
      */
     private static final String SET_BUDGET_LUA =
-            "local spent = tonumber(redis.call('GET', KEYS[2]))\n" +
-            "if not spent then spent = 0 end\n" +
-            "spent = math.floor(spent)\n" +
-            "if spent < 0 then spent = 0 end\n" +
+            // 已花金额缺失时先查账。第二次进入时合并查询期间的并发扣款，只升不降。
+            "local raw = redis.call('GET', KEYS[2])\n" +
+            "local spent = raw and string.match(raw, '^%d+$') and tonumber(raw)\n" +
+            "if not spent and not ARGV[3] then return -1 end\n" +
+            "spent = math.max(spent or 0, tonumber(ARGV[3]) or 0)\n" +
             "local remain = tonumber(ARGV[1]) - spent\n" +
             "if remain < 0 then remain = 0 end\n" +
             "local ttl = tonumber(ARGV[2])\n" +

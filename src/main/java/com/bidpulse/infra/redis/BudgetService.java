@@ -356,17 +356,25 @@ public class BudgetService {
      * <p>失败由调用方记录日志（best-effort）：DB 已是新值而 Redis 仍是旧值，
      * 再次提交或次日新 key 会自然恢复，不应因此回滚已经提交的 DB 修改。
      *
-     * @return 重算后的当日剩余额度（元）；Redis 未返回时返回 null
+     * @return 重算后的当日剩余额度（元）
      */
     public BigDecimal applyDailyBudget(Long adId, BigDecimal dailyBudget) {
         return applyDailyBudget(adId, dailyBudget, LocalDate.now());
     }
 
     BigDecimal applyDailyBudget(Long adId, BigDecimal dailyBudget, LocalDate date) {
-        Long remainCents = redis.execute(SET_BUDGET_SCRIPT, keys(adId, date),
-                String.valueOf(toCents(dailyBudget)),
-                String.valueOf(keyTtlSeconds()));
-        return remainCents == null ? null : parse(String.valueOf(remainCents));
+        List<String> dayKeys = keys(adId, date);
+        String limit = String.valueOf(toCents(dailyBudget));
+        String ttl = String.valueOf(keyTtlSeconds());
+        Long remainCents = redis.execute(SET_BUDGET_SCRIPT, dayKeys, limit, ttl);
+        if (Long.valueOf(-1L).equals(remainCents)) {
+            long dbSpent = spentCentsFromDb(adId, date);
+            remainCents = redis.execute(SET_BUDGET_SCRIPT, dayKeys, limit, ttl, String.valueOf(dbSpent));
+        }
+        if (remainCents == null || remainCents < 0) {
+            throw new IllegalStateException("日预算调整未返回有效余额");
+        }
+        return parse(String.valueOf(remainCents));
     }
 
 
