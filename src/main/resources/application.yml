@@ -195,9 +195,8 @@ bidpulse:
     cache-ttl-ms: 5000
     retry-backoff-ms: 30000
   outbox:
-    # 竞价事件 Outbox：主链路只把事件写进 bid_event_outbox 表（µs 级 offer），
-    # 由中继任务异步发往 Kafka。Kafka 故障期间事件在表里堆积、恢复后续传，
-    # 「计费不丢账」从「fire-and-forget + 对账兜底」升级为「DB 至少一次 + 对账双保险」。
+    # 按 Kafka 主题隔离本地兜底文件，避免测试与正常运行交叉重放。
+    spill-dir: ${BIDPULSE_OUTBOX_SPILL_DIR:var/outbox/topic-${bidpulse.kafka.topic}}
     queue-cap: 20000
     batch-size: 200
     flush-ms: 200

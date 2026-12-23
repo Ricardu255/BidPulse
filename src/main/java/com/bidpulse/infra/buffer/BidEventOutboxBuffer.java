@@ -8,8 +8,15 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -18,7 +25,8 @@ import java.util.List;
  *
  * <p><b>与 {@link BidDetailBuffer} 的关键差异</b>：明细是「可丢、可采样」数据，队列满直接丢；
  * 计费事件丢了会少记账，<b>绝不能丢</b>。所以队列满时的兜底不是丢弃，而是
- * <b>同步 INSERT</b>——用一次罕见的单条写（约 1ms，带连接借还）换掉「丢账」这个不可接受的后果。
+ * <b>同步 INSERT</b>——用一次罕见的单条写（约 1ms，带连接借还）换掉「丢账」这个不可接受的后果；
+ * 同步写库也失败时转本地落盘，待定时重放。
  * 队列容量（默认 20000）按正常流量的瞬时峰值设计，同步兜底只在极端突发 + 刷盘停滞时出现。
  *
  * <p><b>数据流</b>：主链路 {@code enqueue()}（µs 级 offer）→ 骨架线程攒批
@@ -39,6 +47,8 @@ public class BidEventOutboxBuffer implements InitializingBean, DisposableBean {
     /** 批量刷盘失败（会保留批次重试）与同步兜底写库失败的观测指标 */
     static final String FLUSH_FAILURES_METRIC = "bidpulse.outbox.flush.failures";
     static final String SYNC_INSERT_FAILURES_METRIC = "bidpulse.outbox.enqueue.sync-fallback.failures";
+    /** 本地落盘兜底失败指标 */
+    static final String SPILL_FAILURES_METRIC = "bidpulse.outbox.spill.failures";
 
     private static final String SQL =
             "INSERT IGNORE INTO bid_event_outbox (event_id, part_key, payload) VALUES (?,?,?)";
@@ -47,9 +57,14 @@ public class BidEventOutboxBuffer implements InitializingBean, DisposableBean {
     private final ObjectMapper objectMapper;
     private final MeterRegistry meterRegistry;
     private final BatchedFlusher<OutboxEntry> flusher;
+    private final Path spillDir;
 
     /** 队列里的最小单元：序列化推迟到刷盘线程，主链路只付出 offer 的成本 */
     record OutboxEntry(String eventId, String partKey, BidEvent event) {
+    }
+
+    /** 落盘兜底文件内容：原样保留载荷、分区键与事件 ID */
+    record SpillRecord(String eventId, String partKey, String payload) {
     }
 
     public BidEventOutboxBuffer(JdbcTemplate jdbc,
@@ -60,6 +75,7 @@ public class BidEventOutboxBuffer implements InitializingBean, DisposableBean {
         this.objectMapper = objectMapper;
         this.meterRegistry = meterRegistry;
         BidPulseProperties.Outbox cfg = props.getOutbox();
+        this.spillDir = Path.of(cfg.getSpillDir());
         // Outbox 是计费事件的「不可丢」路径：DB 抖动时保留批次退避重试，不能像明细那样丢弃
         this.flusher = new BatchedFlusher<>("bid-event-outbox-flusher",
                 cfg.getQueueCap(), cfg.getBatchSize(), cfg.getFlushMs(),
@@ -80,7 +96,7 @@ public class BidEventOutboxBuffer implements InitializingBean, DisposableBean {
      * 主链路调用：把一条竞价事件写入 outbox（最终落 {@code bid_event_outbox} 表）。
      *
      * <p>正常路径是 µs 级 {@code offer()}；队列满（极端突发）时退化为同步 INSERT——
-     * 慢的是这一次请求，丢的是账，两害相权取其轻。任何路径失败都不抛异常、
+     * 同步写库失败时尝试本地落盘，稍后按事件 ID 重放。任何路径失败都不抛异常、
      * 不影响竞价返回，但会计入指标。
      */
     public void enqueue(BidEvent event) {
@@ -133,9 +149,79 @@ public class BidEventOutboxBuffer implements InitializingBean, DisposableBean {
         }
     }
 
-    /** 同步兜底：队列满时直接单条 INSERT（约 1ms）；异常由 enqueue 的 try-catch 统一兜住，不抛给主链路 */
+    /** 同步兜底：只序列化一次，先直接写库；写库失败则转本地落盘 */
     private void insertDirect(OutboxEntry entry) throws Exception {
-        jdbc.update(SQL, entry.eventId(), entry.partKey(), serialize(entry));
+        String payload = serialize(entry);
+        try {
+            jdbc.update(SQL, entry.eventId(), entry.partKey(), payload);
+        } catch (RuntimeException e) {
+            meterRegistry.counter(SYNC_INSERT_FAILURES_METRIC).increment();
+            log.warn("outbox 同步兜底写库失败，转本地落盘 eventId={}: {}", entry.eventId(), e.getMessage());
+            spill(entry, payload);
+        }
+    }
+
+    /** 落盘兜底：唯一临时文件写入后原子改名为 .json，文件名不携带事件 ID */
+    private void spill(OutboxEntry entry, String payload) {
+        Path tmp = null;
+        try {
+            Files.createDirectories(spillDir);
+            tmp = Files.createTempFile(spillDir, "bp-outbox-", ".tmp");
+            Path target = tmp.resolveSibling(tmp.getFileName() + ".json");
+            Files.writeString(tmp, objectMapper.writeValueAsString(
+                    new SpillRecord(entry.eventId(), entry.partKey(), payload)), StandardCharsets.UTF_8);
+            Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE);
+        } catch (Exception e) {
+            if (tmp != null) {
+                try {
+                    Files.deleteIfExists(tmp);
+                } catch (IOException ignored) {
+                    // 清理临时文件失败不覆盖原始落盘错误
+                }
+            }
+            meterRegistry.counter(SPILL_FAILURES_METRIC).increment();
+            log.error("outbox 本地落盘失败 eventId={}: {}", entry.eventId(), e.getMessage());
+        }
+    }
+
+    /** 重放落盘文件：每轮最多 100 个，遇数据库故障立即停，仅删除成功写入的文件 */
+    @Scheduled(fixedDelay = 5000)
+    void retrySpilled() {
+        if (!Files.isDirectory(spillDir)) {
+            return;
+        }
+        int scanned = 0;
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(spillDir, "bp-outbox-*.tmp.json")) {
+            for (Path file : stream) {
+                if (++scanned > 100) {
+                    break;
+                }
+                SpillRecord record;
+                try {
+                    record = objectMapper.readValue(
+                            Files.readString(file, StandardCharsets.UTF_8), SpillRecord.class);
+                    if (record.eventId() == null || record.payload() == null || record.partKey() == null) {
+                        throw new IOException("落盘事件不完整");
+                    }
+                } catch (Exception e) {
+                    log.error("outbox 落盘文件读取失败 {}: {}", file.getFileName(), e.getMessage());
+                    continue;
+                }
+                try {
+                    jdbc.update(SQL, record.eventId(), record.partKey(), record.payload());
+                } catch (RuntimeException e) {
+                    log.warn("outbox 重放遇数据库故障，停止本轮: {}", e.getMessage());
+                    return;
+                }
+                try {
+                    Files.delete(file);
+                } catch (IOException e) {
+                    log.error("outbox 已重放但删除落盘文件失败 {}: {}", file.getFileName(), e.getMessage());
+                }
+            }
+        } catch (IOException e) {
+            log.warn("outbox 扫描落盘目录失败: {}", e.getMessage());
+        }
     }
 
     private String serialize(OutboxEntry entry) {

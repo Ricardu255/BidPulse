@@ -184,7 +184,7 @@ public class BidPulseProperties {
      */
     @Data
     public static class Outbox {
-        /** 主链路事件缓冲队列容量：溢出时退化为同步 INSERT，绝不丢事件 */
+        /** 主链路事件缓冲队列容量：溢出时同步 INSERT，失败后尝试落盘 */
         @Min(value = 100, message = "bidpulse.outbox.queue-cap 不能小于 100")
         private int queueCap = 20_000;
         /** 缓冲攒批条数 */
@@ -199,6 +199,9 @@ public class BidPulseProperties {
         /** 单条事件发送确认超时（ms）；超时视为失败，行保留到下一轮重试 */
         @Min(value = 100, message = "bidpulse.outbox.send-timeout-ms 不能小于 100")
         private long sendTimeoutMs = 3000;
+        /** 队列满且同步写库失败时的本地落盘目录；按需懒创建 */
+        @NotBlank(message = "bidpulse.outbox.spill-dir 不能为空")
+        private String spillDir = "var/outbox";
     }
 
     @Data
