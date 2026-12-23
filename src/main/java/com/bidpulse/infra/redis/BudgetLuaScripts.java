@@ -33,9 +33,17 @@ final class BudgetLuaScripts {
             // 先做频次判断：被频次拦下时不触碰预算 key，也不会走到 NEEDS_SEED 的 DB 重建。
             // 放在预算扣减之后判断的话，被频次拦下的那一次已经扣了钱，无法回滚。
             "if ARGV[4] == '1' then\n" +
-            "  local count = tonumber(redis.call('HGET', KEYS[3], ARGV[5]))\n" +
-            "  if count and count >= tonumber(ARGV[6]) then\n" +
-            "    return 2\n" +
+            "  local rawCount = redis.call('HGET', KEYS[3], ARGV[5])\n" +
+            "  if rawCount then\n" +
+            // 频次计数必须是规范非负整数（无前导零/符号/小数），与 HINCRBY 口径一致；
+            // 脏值在扣预算前直接报错，避免 DECRBY 执行后 HINCRBY 失败留下半成品账。
+            "    if rawCount ~= '0' and not string.match(rawCount, '^[1-9]%d*$') then\n" +
+            "      return redis.error_reply('ERR malformed frequency count')\n" +
+            "    end\n" +
+            "    local count = tonumber(rawCount)\n" +
+            "    if count >= tonumber(ARGV[6]) then\n" +
+            "      return 2\n" +
+            "    end\n" +
             "  end\n" +
             "end\n" +
             "local bal = redis.call('GET', KEYS[1])\n" +

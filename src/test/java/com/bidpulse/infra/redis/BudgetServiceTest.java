@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -600,6 +601,29 @@ class BudgetServiceTest {
         assertEquals("1", redis.opsForHash().get(
                         "freq:u:" + FREQ_USER + ":" + nextHour.format(HOUR_FMT), "900010"),
                 "新窗口使用新的小时键");
+    }
+
+    /**
+     * 频次计数是脏值（非规范非负整数）时，脚本必须在扣预算前报错，
+     * 不能先 DECRBY 再在 HINCRBY 失败，留下「预算已扣、频次未记」的半成品账。
+     */
+    @Test
+    void frequencyCap_rejectsMalformedCountBeforeBudgetMutation() {
+        seedBudget(900010L, "100.00");
+        String freqKey = "freq:u:" + FREQ_USER + ":" + FIXED_HOUR_SUFFIX;
+        redis.opsForHash().put(freqKey, "900010", "abc");
+
+        assertThrows(RuntimeException.class,
+                () -> budgetService.deductResult(900010L, new BigDecimal("100.00"),
+                        new BigDecimal("0.10"), FREQ_USER, FIXED_TIME),
+                "频次计数为脏值时脚本应直接报错");
+
+        assertEquals("10000", redis.opsForValue().get("budget:900010:" + FIXED_SUFFIX),
+                "报错前不得扣减预算");
+        assertEquals("0", redis.opsForValue().get("spent:900010:" + FIXED_SUFFIX),
+                "报错前不得累加消耗");
+        assertEquals("abc", redis.opsForHash().get(freqKey, "900010"),
+                "脏值不应被当作 0 继续计数");
     }
 
     /**
