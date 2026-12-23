@@ -267,6 +267,22 @@ class BudgetServiceTest {
         assertEquals(3, status, "ExhaustedBuffer 应在后台把状态回写为 3");
     }
 
+    @Test
+    void applyDailyBudget_recoversMissingSpendBeforeChangingLimit() {
+        jdbcTemplate.update("INSERT INTO billing_event(event_id, ad_id, advertiser_id, pay_price, ts) "
+                        + "VALUES (?,?,?,?,?)", "edit-missing-900010", 900010L, 900010,
+                new BigDecimal("80.00"), System.currentTimeMillis());
+        String day = LocalDate.now().format(FMT);
+        redis.opsForValue().set("budget:900010:" + day, "2000");
+        redis.delete("spent:900010:" + day);
+
+        BigDecimal limit = new BigDecimal("90.00");
+        assertEquals(new BigDecimal("10.00"), budgetService.applyDailyBudget(900010L, limit));
+        assertFalse(budgetService.deduct(900010L, limit, new BigDecimal("15.00")));
+        assertTrue(budgetService.deduct(900010L, limit, new BigDecimal("10.00")));
+        assertFalse(budgetService.deduct(900010L, limit, new BigDecimal("0.01")));
+    }
+
     /**
      * 管理端改日预算：当天额度按「新日预算 − 今日已消耗」重算，而不是把新预算原样写回
      * （否则已花掉的钱会被重新放出来）；新预算低于已消耗时余额归零。
