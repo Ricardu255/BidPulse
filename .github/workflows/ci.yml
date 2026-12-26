@@ -256,6 +256,9 @@ jobs:
       - name: Type-check and build
         run: npm run build
 
+      - name: Build read-only auction replay
+        run: npm run build:pages
+
       - name: Unit tests
         run: npm test
 
