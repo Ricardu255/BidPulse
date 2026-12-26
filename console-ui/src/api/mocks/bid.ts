@@ -16,7 +16,10 @@ export async function mockRunBid(payload: BidRequest): Promise<{ result: BidResu
   }
   const winner = capped ? CANDIDATES[1] : CANDIDATES[0]
   const payPrice = capped ? 0.81 : 1.01
-  return { result: result(winner, payPrice, 1), wallMs: 30 + Math.round(Math.random() * 12) }
+  return {
+    result: result(winner, payPrice, 1, false, capped ? CANDIDATES[0].adId : undefined),
+    wallMs: 30 + Math.round(Math.random() * 12),
+  }
 }
 
 export async function mockBudget(adId: number): Promise<BudgetView> {

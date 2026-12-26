@@ -6,7 +6,7 @@ describe('mock api', () => {
   })
 
   it('caps frequency after three bids for the same user', async () => {
-    const { mockRunBid } = await import('./mocks')
+    const { mockRunBid, mockBidTrace, mockUpdateExperiments } = await import('./mocks')
     const payload = { slotCode: 'slot-01', region: '110000', age: 28, gender: 1, userId: 'u-1' }
 
     const first = await mockRunBid(payload)
@@ -19,6 +19,13 @@ describe('mock api', () => {
     expect(third.result.winner?.adId).toBe(110)
     expect(fourth.result.winner?.adId).toBe(106)
     expect(fourth.result.payPrice).toBe(0.81)
+    expect(fourth.result.trace?.candidates[0]).toMatchObject({ adId: 110, result: 'FREQ_CAPPED' })
+    expect((await mockBidTrace(fourth.result.requestId)).candidates[0].result).toBe('FREQ_CAPPED')
+    const other = await mockRunBid({ ...payload, userId: 'u-2' })
+    expect(other.result.trace?.candidates[0].result).toBe('SUCCESS')
+    await mockUpdateExperiments({ frequencyEnabled: false })
+    const uncapped = await mockRunBid(payload)
+    expect(uncapped.result.trace?.candidates[0].result).toBe('SUCCESS')
   })
 
   it('filters and paginates ads', async () => {

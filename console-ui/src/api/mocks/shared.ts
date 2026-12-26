@@ -111,7 +111,7 @@ export function rememberTrace(trace: BidTrace): void {
   }
 }
 
-/** 非胜出候选的终局：固定让第 3 条演示「频次超限」，其余按预算不足处理。 */
+/** 无实际裁决信息时，示例候选按位置展示不同落选原因。 */
 function loseResult(index: number): TraceCandidateResult {
   return index === 2 ? 'FREQ_CAPPED' : 'INSUFFICIENT'
 }
@@ -137,6 +137,7 @@ export function mockTrace(
   payPrice: number | null,
   priceMode: number,
   fallback = false,
+  cappedAdId?: number,
 ): BidTrace {
   const candidates: TraceCandidate[] = CANDIDATES.map((candidate, index) => {
     const isWinner = !fallback && winner !== null && candidate.adId === winner.adId
@@ -146,7 +147,7 @@ export function mockTrace(
       // 成交价只属于胜出者；其余候选记录自己的出价。
       // 早先统一 +0.01 会让「成交价高于自己的出价」，与后端语义相反。
       price: isWinner ? payPrice : candidate.bid,
-      result: isWinner ? 'SUCCESS' : loseResult(index),
+      result: isWinner ? 'SUCCESS' : candidate.adId === cappedAdId ? 'FREQ_CAPPED' : loseResult(index),
     }
   })
   const outcome: TraceOutcome = fallback ? 'FALLBACK' : winner !== null ? 'WIN' : 'EMPTY'
@@ -189,9 +190,10 @@ export function result(
   payPrice: number | null,
   priceMode: number,
   fallback = false,
+  cappedAdId?: number,
 ): BidResult {
   const requestId = `mock-${Date.now().toString(36)}`
-  const trace = mockTrace(requestId, fallback ? null : winner, payPrice, priceMode, fallback)
+  const trace = mockTrace(requestId, fallback ? null : winner, payPrice, priceMode, fallback, cappedAdId)
   rememberTrace(trace)
   return {
     requestId,
