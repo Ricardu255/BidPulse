@@ -2,7 +2,7 @@
 
 [**在线体验 · 竞价回放 ↗**](https://ricardu255.github.io/BidPulse/)　无需登录，切换二价成交、频控顺延与 Redis 故障兜底三个实测场景。
 
-> 第一次阅读可以从[架构总览](#三架构总览)和[快速开始](#四快速开始)入手。
+> 第一次阅读可以从[竞价与记账流程图](#三架构总览)和[快速开始](#四快速开始)入手。
 >
 > **参与开发**：分支、测试矩阵、迁移与控制台写接口规则见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
 
@@ -94,16 +94,45 @@ BidPulse 是一个 **RTB（Real-Time Bidding，实时竞价）广告投放引擎
 
 ## 三、架构总览
 
-```
-POST /bid → 检索候选 → 给当前候选定价 → Redis Lua 检查频次与预算
-  ├─ 超限或余额不足 → 尝试下一条，重新定价
-  ├─ 扣款成功 → 选定付费广告
-  └─ 无法成交 → 按配置兜底或无广告
+### 一次请求如何选出广告
 
-返回前尝试将结果交给两个独立缓冲
-  ├─ 事件缓冲 → bid_event_outbox → Kafka → 账单、小时统计、触达计数
-  └─ 明细缓冲 → bid_log
+系统按出价从高到低依次尝试候选广告。给当前广告定价时，最多向后看 5 个位置。每个竞争者的有效出价取出价与当日剩余预算中的较小值。系统用其中最高的有效出价作为参考，没有有效竞争者时按当前广告自己的出价计费。
+
+```mermaid
+flowchart TB
+    Bid["POST /bid"] --> Cache["查询 Caffeine 候选缓存"]
+    Cache -->|未命中| DB[("MySQL 定向筛选与排序")]
+    Cache -->|命中| Pick["按出价顺序取候选"]
+    DB --> Pick
+    Pick -->|有候选| Price["给当前广告定价"]
+    Price --> Lua["Redis Lua 校验频次和余额"]
+    Lua -->|频次超限或余额不足| Pick
+    Lua -->|扣款成功| Win["选定广告和成交价"]
+    Pick -->|候选用尽| Fallback["使用兜底广告或返回无广告"]
+    Lua -->|Redis 不可用| Fallback
 ```
+
+**出价 5 元，为什么只付 0.51 元？** 假设三条广告分别出价 5 元、0.50 元、0.10 元，预算都充足。按默认规则，第一条通过频控后支付 `min(5.00, 0.50 + 0.01) = 0.51` 元。如果第一条已达频次上限，第二条会重新定价，通过校验后只付 `0.10 + 0.01 = 0.11` 元。
+
+### 竞价结果如何记账
+
+返回响应前，服务分别尝试把事件和明细写入两个独立的内存缓冲。请求无需等待后台写库或 Kafka 消费。
+
+```mermaid
+flowchart TB
+    Result["竞价结果"] --> Event["事件缓冲"]
+    Result --> Detail["明细缓冲"]
+    Detail -->|批量写入| Log[("MySQL 竞价明细 bid_log")]
+    Event -->|批量写入| Outbox[("MySQL 事件表 bid_event_outbox")]
+    Outbox --> Relay["后台任务投递事件"]
+    Relay -->|投递成功| Kafka["Kafka 竞价事件"]
+    Relay -->|未收到确认| Retry["保留记录，稍后重试"]
+    Kafka --> Billing[("计费账单 billing_event")]
+    Kafka --> Stats[("小时统计 bid_stat_hourly")]
+    Kafka --> Freq[("触达计数 ad_freq")]
+```
+
+后台任务收到 Kafka 确认后才删除对应的 Outbox 记录。三个消费组分别去重并写入 MySQL。实时频控由 Redis 执行，`ad_freq` 只用于离线统计。
 
 ### 数据分级（本项目最核心的取舍）
 
