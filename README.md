@@ -384,7 +384,8 @@ VIEWER 只读；OPERATOR 可执行控制台写操作；ADMIN 额外可写 `/admi
 - 重放时，无法解析或缺少必要字段的落盘文件会在同目录追加 `.invalid` 后缀并记录错误。请保留原件，核对事件 ID、分区键和载荷后，将修复副本以未占用的 `bp-outbox-*.tmp.json` 文件名原子移入重放目录。临时读取失败或隔离失败时保留原文件重试。
 - 队列满且同步写库失败时，将事件临时写入 `var/outbox/topic-<Kafka 主题>`。每 5 秒尝试重放最多 100 条，数据库仍不可用时保留文件。可用 `BIDPULSE_OUTBOX_SPILL_DIR` 指向专用持久目录，不同环境请隔离。文件包含用户标识等原始事件数据，请限制目录访问权限并监控磁盘空间及 `bidpulse.outbox.spill.failures`。进程在内存缓冲刷出前退出、磁盘写入失败或目录丢失仍可能丢事件。
 - 应用先尝试将事件放入内存队列，后台批量写入 `bid_event_outbox`，由唯一键 `uk_outbox_event` 避免重复入表。中继默认每轮结束 500 毫秒后按 id 升序取下一批，仅删除 Kafka 确认成功的行。发送确认超时由 `bidpulse.outbox.send-timeout-ms` 控制。
-- 指标 `bidpulse.outbox.backlog` 持续增长时，核对事件写入速度、中继发送情况和 Kafka 可用性。
+- 取出一批后，Kafka 派发和等待确认共用 `bidpulse.outbox.relay-budget-ms`（默认 5 秒）。预算用尽就停止派发，只收集已经完成的确认。未派发或未确认的行留到下一轮，迟到确认可能引发重投，消费端按事件 ID 去重。已进入的同步 `send()` 仍可能阻塞，因此 5 秒不保证整轮任务一定结束，数据库操作也不计入预算。
+- 结合积压行数 `bidpulse.outbox.backlog` 与最老待发事件的入表时长 `bidpulse.outbox.oldest.seconds` 观察积压。两者在每轮结束时更新，读取失败显示 -1。按批次分别记录派发耗时 `bidpulse.outbox.relay.dispatch` 和派发结束后等待确认的耗时 `bidpulse.outbox.relay.ack.wait`，后者不含派发过程中已完成的等待时间。
 - 生产者：`acks=all` + 幂等 + `max.block.ms=3000`（`/bid` 已走 Outbox 不直接发 Kafka；3s 为后台中继与 DLT 重放的冷启动元数据拉取留出余量）；
 - 消费模板：`解析 → 计算规范化载荷指纹 → INSERT IGNORE processed_event(event_id, grp, payload_hash) → 业务写 → 事务提交后 ack`；
 - **重复 vs 冲突**：指纹相同 = 正常重复投递，跳过并 ack；指纹不同 = 同一 `eventId` 对应了不同业务载荷，抛 `BidEventPayloadConflictException` 转 DLT。`billing_event` 自己也保存 `payload_hash`，即使 `processed_event` 过保留期被清理，迟到的重放也只能命中同一行，不能改写金额；
@@ -494,6 +495,7 @@ VIEWER 只读；OPERATOR 可执行控制台写操作；ADMIN 额外可写 `/admi
 | `bidpulse.outbox.batch-size` | `200` | outbox 落库攒批条数（也是中继单轮取行上限） |
 | `bidpulse.outbox.flush-ms` | `200` | outbox 落库最长等待 |
 | `bidpulse.outbox.relay-interval-ms` | `500` | 中继轮询间隔（fixedDelay，天然不重叠） |
+| `bidpulse.outbox.relay-budget-ms` | `5000` | 每轮 Kafka 派发与等待确认的共享时间预算，最小 100 ms |
 | `bidpulse.outbox.send-timeout-ms` | `3000` | 单条事件发送确认超时 |
 | `bidpulse.bid.candidate-cache.enabled` | `true` | 候选检索读缓存（`false` 为 M1 基线 A/B） |
 | `bidpulse.bid.candidate-cache.ttl-ms` | `3000` | 缓存 TTL 基准（按键哈希抖动 100%~130%） |

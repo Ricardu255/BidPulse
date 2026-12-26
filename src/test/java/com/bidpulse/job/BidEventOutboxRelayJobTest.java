@@ -2,6 +2,8 @@ package com.bidpulse.job;
 
 import com.bidpulse.config.BidPulseProperties;
 import com.bidpulse.infra.kafka.BidEventPublisher;
+import io.micrometer.core.instrument.MockClock;
+import io.micrometer.core.instrument.simple.SimpleConfig;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -12,11 +14,14 @@ import org.springframework.jdbc.core.RowMapper;
 
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -42,13 +47,14 @@ class BidEventOutboxRelayJobTest {
     private JdbcTemplate jdbc;
     private BidEventPublisher publisher;
     private BidEventOutboxRelayJob job;
+    private final MockClock clock = new MockClock();
+    private final SimpleMeterRegistry metrics = new SimpleMeterRegistry(SimpleConfig.DEFAULT, clock);
 
     @BeforeEach
     void setUp() {
         jdbc = mock(JdbcTemplate.class);
         publisher = mock(BidEventPublisher.class);
-        job = new BidEventOutboxRelayJob(jdbc, publisher, new BidPulseProperties(),
-                new SimpleMeterRegistry());
+        job = new BidEventOutboxRelayJob(jdbc, publisher, new BidPulseProperties(), metrics);
     }
 
     /**
@@ -85,6 +91,77 @@ class BidEventOutboxRelayJobTest {
                     }
                     return out;
                 });
+    }
+
+    @Test
+    @DisplayName("派发耗尽整批预算 → 停止发新行，保留未确认行，仍删除已确认行")
+    void slowDispatchStopsAtBudgetAndKeepsUnconfirmedAndUnsentRows() throws Exception {
+        stubRows(new long[]{1, 2, 3}, new String[]{"a", "b", "c"}, new String[]{"A", "B", "C"});
+        CompletableFuture<Boolean> pending = mock(CompletableFuture.class);
+        when(publisher.sendAsync("a", "A", 3000L)).thenReturn(pending);
+        when(publisher.sendAsync("b", "B", 3000L)).thenAnswer(inv -> {
+            clock.add(Duration.ofSeconds(5));
+            return CompletableFuture.completedFuture(true);
+        });
+
+        job.relay();
+
+        verify(publisher, never()).sendAsync(eq("c"), anyString(), anyLong());
+        verify(pending, never()).get(anyLong(), any(TimeUnit.class));
+        ArgumentCaptor<Object[]> deleted = ArgumentCaptor.forClass(Object[].class);
+        verify(jdbc).update(anyString(), deleted.capture());
+        assertArrayEquals(new Object[]{2L}, deleted.getValue());
+        assertEquals(5.0, metrics.get("bidpulse.outbox.relay.dispatch").timer().totalTime(TimeUnit.SECONDS));
+        assertEquals(0.0, metrics.get("bidpulse.outbox.relay.ack.wait").timer().totalTime(TimeUnit.SECONDS));
+    }
+
+    @Test
+    @DisplayName("确认阶段共享剩余预算，不能为下一行重新计时")
+    void waitsOnlyForRemainingBatchTime() throws Exception {
+        stubRows(new long[]{1, 2}, new String[]{"a", "b"}, new String[]{"A", "B"});
+        CompletableFuture<Boolean> first = mock(CompletableFuture.class);
+        CompletableFuture<Boolean> second = mock(CompletableFuture.class);
+        when(publisher.sendAsync("a", "A", 3000L)).thenReturn(first);
+        when(publisher.sendAsync("b", "B", 3000L)).thenAnswer(inv -> {
+            clock.add(Duration.ofSeconds(4));
+            return second;
+        });
+        when(first.get(anyLong(), any(TimeUnit.class))).thenAnswer(inv -> {
+            clock.add(Duration.ofSeconds(1));
+            throw new java.util.concurrent.TimeoutException();
+        });
+
+        job.relay();
+
+        verify(first).get(TimeUnit.SECONDS.toNanos(1), TimeUnit.NANOSECONDS);
+        verify(second, never()).get(anyLong(), any(TimeUnit.class));
+        verify(jdbc, never()).update(anyString(), any(Object[].class));
+        assertEquals(1.0, metrics.get("bidpulse.outbox.relay.ack.wait").timer().totalTime(TimeUnit.SECONDS));
+    }
+
+    @Test
+    @DisplayName("单次同步派发超出配置预算 → 未派发的行可在下一轮正常发送")
+    void resetsConfiguredBudgetForNextBatch() throws Exception {
+        BidPulseProperties props = new BidPulseProperties();
+        props.getOutbox().setRelayBudgetMs(200);
+        SimpleMeterRegistry registry = new SimpleMeterRegistry(SimpleConfig.DEFAULT, clock);
+        job = new BidEventOutboxRelayJob(jdbc, publisher, props, registry);
+        stubRows(new long[]{1, 2}, new String[]{"a", "b"}, new String[]{"A", "B"});
+        when(publisher.sendAsync("a", "A", 3000L)).thenAnswer(inv -> {
+            clock.add(Duration.ofMillis(250));
+            return CompletableFuture.completedFuture(true);
+        });
+        when(publisher.sendAsync("b", "B", 3000L)).thenReturn(CompletableFuture.completedFuture(true));
+        job.relay();
+        verify(publisher, never()).sendAsync(eq("b"), anyString(), anyLong());
+
+        stubRows(new long[]{2}, new String[]{"b"}, new String[]{"B"});
+        job.relay();
+        verify(publisher).sendAsync("b", "B", 3000L);
+        ArgumentCaptor<Object[]> deleted = ArgumentCaptor.forClass(Object[].class);
+        verify(jdbc, times(2)).update(anyString(), deleted.capture());
+        assertArrayEquals(new Object[]{1L}, deleted.getAllValues().get(0));
+        assertArrayEquals(new Object[]{2L}, deleted.getAllValues().get(1));
     }
 
     @Test
@@ -134,6 +211,21 @@ class BidEventOutboxRelayJobTest {
         ArgumentCaptor<Object[]> captor = ArgumentCaptor.forClass(Object[].class);
         verify(jdbc).update(anyString(), captor.capture());
         assertArrayEquals(new Object[]{1L}, captor.getValue());
+    }
+
+    @Test
+    @DisplayName("积压指标读取失败时不把未知值显示为零，下一轮空表恢复为零")
+    void unavailableBacklogIsDistinctFromEmptyBacklog() throws Exception {
+        stubRows(new long[]{1}, new String[]{"a"}, new String[]{"A"});
+        when(jdbc.queryForObject(anyString(), any(RowMapper.class)))
+                .thenThrow(new IllegalStateException("unavailable"));
+        job.relay();
+        assertEquals(-1.0, metrics.get("bidpulse.outbox.backlog").gauge().value());
+        assertEquals(-1.0, metrics.get("bidpulse.outbox.oldest.seconds").gauge().value());
+
+        job.relay();
+        assertEquals(0.0, metrics.get("bidpulse.outbox.backlog").gauge().value());
+        assertEquals(0.0, metrics.get("bidpulse.outbox.oldest.seconds").gauge().value());
     }
 
     @Test

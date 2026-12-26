@@ -2,6 +2,9 @@ package com.bidpulse.job;
 
 import com.bidpulse.config.BidPulseProperties;
 import com.bidpulse.infra.kafka.BidEventPublisher;
+import io.micrometer.core.instrument.Clock;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -24,7 +27,8 @@ import java.util.concurrent.TimeUnit;
  * 单条确认 5ms 时只有约 130 条/s；并发派发后整批等待时间接近最慢一条的 RTT，
  * 不再随批次大小线性放大。等待确认阶段受 {@code send-timeout-ms} 约束；
  * 注意 {@code KafkaTemplate.send()} 是同步调用，broker 不可用时可能阻塞最多
- * {@code max.block.ms}（3s），整轮派发耗时会随批次条数放大。
+ * {@code max.block.ms}（3s）。派发与确认共用 {@code relay-budget-ms}，
+ * 预算用尽后停止新派发，只收集已完成的确认。已经进入的同步调用可能超时返回。
  *
  * <p><b>失败处理</b>：任一行未确认就保留在表里，下一轮重试；仍按固定顺序等待，
  * 未确认行不会删除。已派发但未确认的行下一轮重投一次，由消费端 {@code processed_event}
@@ -45,22 +49,31 @@ public class BidEventOutboxRelayJob {
     private static final String SELECT_SQL =
             "SELECT id, part_key, payload FROM bid_event_outbox ORDER BY id LIMIT ?";
     private static final String DELETE_SQL = "DELETE FROM bid_event_outbox WHERE id IN ";
-    private static final String COUNT_SQL = "SELECT COUNT(*) FROM bid_event_outbox";
+    private static final String BACKLOG_SQL = """
+            SELECT COUNT(*), COALESCE(TIMESTAMPDIFF(SECOND, MIN(created_at), CURRENT_TIMESTAMP(3)), 0)
+            FROM bid_event_outbox
+            """;
 
     private final JdbcTemplate jdbc;
     private final BidEventPublisher publisher;
     private final BidPulseProperties props;
+    private final Clock clock;
+    private final Timer dispatchTimer;
+    private final Timer ackWaitTimer;
 
     /** 当前堆积量（每轮刷新），供 {@code bidpulse.outbox.backlog} gauge 读取 */
-    private volatile long backlog = 0;
+    private volatile Backlog backlog = new Backlog(0, 0);
 
     public BidEventOutboxRelayJob(JdbcTemplate jdbc, BidEventPublisher publisher,
-                                  BidPulseProperties props, io.micrometer.core.instrument.MeterRegistry meterRegistry) {
+                                  BidPulseProperties props, MeterRegistry meterRegistry) {
         this.jdbc = jdbc;
         this.publisher = publisher;
         this.props = props;
-        // backlog 是估算值（每轮一次 COUNT），只用于告警观察，不用于任何业务判断
-        meterRegistry.gauge("bidpulse.outbox.backlog", this, j -> j.backlog);
+        this.clock = meterRegistry.config().clock();
+        dispatchTimer = meterRegistry.timer("bidpulse.outbox.relay.dispatch");
+        ackWaitTimer = meterRegistry.timer("bidpulse.outbox.relay.ack.wait");
+        meterRegistry.gauge("bidpulse.outbox.backlog", this, j -> j.backlog.count());
+        meterRegistry.gauge("bidpulse.outbox.oldest.seconds", this, j -> j.backlog.oldestSeconds());
     }
 
     /** fixedDelay：上一轮发完才开始下一轮，天然不重叠；initialDelay 等主题初始化 */
@@ -72,29 +85,39 @@ public class BidEventOutboxRelayJob {
                 (rs, i) -> new RelayRow(rs.getLong(1), rs.getString(2), rs.getString(3)),
                 batchSize);
         if (rows.isEmpty()) {
-            backlog = 0;
+            backlog = new Backlog(0, 0);
             return;
         }
 
         long timeoutMs = props.getOutbox().getSendTimeoutMs();
-        // 1) 先并发派发整批：send() 只把消息交给 producer 缓冲区，立即返回 future
+        long timeoutNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        long start = clock.monotonicTime();
+        long deadline = start + TimeUnit.MILLISECONDS.toNanos(props.getOutbox().getRelayBudgetMs());
+        // 1) 同步 send 可能阻塞，返回后要先检查预算再派发下一行。
         List<PendingRow> pending = new ArrayList<>(rows.size());
         for (RelayRow row : rows) {
+            if (deadline - clock.monotonicTime() <= 0 || Thread.currentThread().isInterrupted()) {
+                break;
+            }
             pending.add(new PendingRow(row.id(),
                     publisher.sendAsync(row.partKey(), row.payload(), timeoutMs)));
         }
+        long dispatched = clock.monotonicTime();
+        dispatchTimer.record(dispatched - start, TimeUnit.NANOSECONDS);
 
-        // 2) 再按 id 顺序等待确认（各 future 已并发推进，总等待接近最慢一条而非求和）
+        // 2) 超过预算仍可非阻塞地取回后续行已经完成的确认。
         List<Long> sent = new ArrayList<>(rows.size());
         for (PendingRow p : pending) {
-            if (await(p.future(), timeoutMs)) {
+            long remaining = deadline - clock.monotonicTime();
+            if (await(p.future(), Math.min(timeoutNanos, remaining))) {
                 sent.add(p.id());
             }
         }
+        ackWaitTimer.record(clock.monotonicTime() - dispatched, TimeUnit.NANOSECONDS);
 
         if (sent.size() < rows.size()) {
-            log.warn("Outbox 中继本轮有 {} 行未确认，保留待下一轮重试（本轮已确认 {} 行）",
-                    rows.size() - sent.size(), sent.size());
+            log.warn("Outbox 中继本轮已确认 {} 行，未确认 {} 行，未派发 {} 行",
+                    sent.size(), pending.size() - sent.size(), rows.size() - pending.size());
         }
 
         // 3) 只删除已经拿到 broker 确认的行
@@ -102,15 +125,18 @@ public class BidEventOutboxRelayJob {
             jdbc.update(DELETE_SQL + placeholders(sent.size()), sent.toArray());
             log.debug("Outbox 中继本轮发送并清除 {} 行", sent.size());
         }
-        backlog = countBacklog();
+        backlog = readBacklog();
     }
 
-    private static boolean await(CompletableFuture<Boolean> future, long timeoutMs) {
+    private static boolean await(CompletableFuture<Boolean> future, long timeoutNanos) {
         if (future == null) {
             return false;
         }
         try {
-            return Boolean.TRUE.equals(future.get(timeoutMs, TimeUnit.MILLISECONDS));
+            if (timeoutNanos <= 0 || Thread.currentThread().isInterrupted()) {
+                return Boolean.TRUE.equals(future.getNow(false));
+            }
+            return Boolean.TRUE.equals(future.get(timeoutNanos, TimeUnit.NANOSECONDS));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return false;
@@ -119,13 +145,17 @@ public class BidEventOutboxRelayJob {
         }
     }
 
-    private long countBacklog() {
+    private Backlog readBacklog() {
         try {
-            Long n = jdbc.queryForObject(COUNT_SQL, Long.class);
-            return n == null ? 0 : n;
+            Backlog result = jdbc.queryForObject(BACKLOG_SQL,
+                    (rs, i) -> new Backlog(rs.getLong(1), Math.max(0, rs.getLong(2))));
+            return result == null ? new Backlog(0, 0) : result;
         } catch (Exception e) {
-            return -1; // 读取失败时上报 -1，与「确认无堆积」区分开
+            return new Backlog(-1, -1); // 区分监控读失败与确认无积压
         }
+    }
+
+    private record Backlog(long count, long oldestSeconds) {
     }
 
     private static String placeholders(int n) {
