@@ -15,7 +15,7 @@ const router = createRouter({
     {
       path: '/overview',
       component: () => import('@/views/OverviewView.vue'),
-      meta: { title: '首页' },
+      meta: { title: '竞价概览' },
     },
     {
       path: '/playground',

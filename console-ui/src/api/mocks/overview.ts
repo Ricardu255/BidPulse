@@ -11,9 +11,9 @@ import { FALLBACK_AD_ID } from '@/constants'
 
 export async function mockOverview(): Promise<OverviewView> {
   await delay(160)
-  const trend = Array.from({ length: 12 }, (_, index) => ({
-    minute: `${String(10 + Math.floor(index / 6)).padStart(2, '0')}:${String((index % 6) * 5).padStart(2, '0')}`,
-    bids: 160 + ((index * 37) % 90),
+  const trend = Array.from({ length: 30 }, (_, index) => ({
+    minute: `10:${String(index + 30).padStart(2, '0')}`,
+    bids: Math.round(142 + index * 3 + 40 * Math.sin(index * 0.55) + 22 * Math.sin(index * 1.9)),
     fallback: index % 4 === 0 ? 3 : 1,
   }))
   const bidsToday = trend.reduce((sum, point) => sum + point.bids, 0) * 3

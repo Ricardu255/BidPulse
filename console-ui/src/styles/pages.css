@@ -1,82 +1,76 @@
 /* Page-specific: overview, trend, donut, ops, ads, DLT, experiments. */
 /* ---------- 概览 ---------- */
-.health-strip {
+.overview-charts {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: minmax(0, 1.8fr) minmax(235px, 1fr) minmax(206px, .87fr);
+  gap: 16px;
 }
-
+.overview-charts .el-card__body { padding: 16px 20px; }
+.health-strip { display: grid; gap: 10px; }
 .health-chip {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 8px 10px;
-  border: 1px solid var(--bp-line);
-  border-radius: 6px;
-  background: var(--bp-panel-soft);
-  font-size: 12px;
-}
-
-.health-name {
+  padding: 2px 0;
+  gap: 8px;
+  font-size: 13px;
   color: var(--bp-ink-soft);
-  white-space: nowrap;
 }
-
-.health-chip .el-tag {
-  flex: 0 0 auto;
-}
-
+.health-chip .el-tag { border: none; border-radius: 12px; }
 .trend {
   display: flex;
   align-items: flex-end;
-  gap: 8px;
-  height: 168px;
-  padding: 12px 4px 0;
+  gap: 4px;
+  height: 150px;
+  margin: 0 6px;
+  background: repeating-linear-gradient(to top, var(--bp-line) 0 1px, transparent 1px 37px);
 }
-
 .trend-col {
+  position: relative;
   display: flex;
   flex: 1;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
+  justify-content: center;
   min-width: 0;
 }
-
 .trend-bar {
   width: 100%;
-  max-width: 34px;
-  min-height: 4px;
-  border-radius: 2px 2px 0 0;
-  background: var(--bp-accent);
-  transition: height 0.2s ease;
+  border-radius: 3px 3px 0 0;
+  background: linear-gradient(#6388ff, #315eee);
 }
-
-.trend-bar.zero {
-  background: #d9dde0;
-}
-
+.trend-bar:hover { background: #193eb9; }
+.trend-bar.zero { background: var(--bp-line-strong); }
 .trend-label {
+  position: absolute;
+  top: calc(100% + 5px);
   color: var(--bp-muted);
-  font-size: 10px;
-  white-space: nowrap;
+  font: 11px var(--font-mono);
+}
+.trend-col:first-child .trend-label { left: 0; }
+.trend-col:last-child .trend-label { right: 0; }
+.overview-charts .trend { margin-bottom: 18px; }
+@media (max-width: 1080px) {
+  .overview-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
+  .overview-charts > :first-child { grid-column: 1 / -1; }
+}
+@media (max-width: 600px) {
+  .overview-charts { grid-template-columns: minmax(0, 1fr); }
+  .page-header .actions { flex-wrap: wrap; }
 }
 
 /* ---------- 结果分布 donut ---------- */
 .donut-wrap {
   display: flex;
   align-items: center;
-  gap: 18px;
-  min-height: 150px;
+  gap: 14px;
+  justify-content: center;
+  min-height: 155px;
 }
 
 .donut {
   position: relative;
-  width: 118px;
-  height: 118px;
-  flex: 0 0 118px;
+  width: 108px;
+  height: 108px;
+  flex: 0 0 108px;
   border-radius: 50%;
 }
 
@@ -153,15 +147,15 @@
 }
 
 .legend-dot.win {
-  background: #5b83a6;
+  background: var(--bp-accent);
 }
 
 .legend-dot.fallback {
-  background: #b9853c;
+  background: var(--bp-chart-3);
 }
 
 .legend-dot.empty {
-  background: #c9d9e6;
+  background: #e9edef;
 }
 
 /* ---------- 运维页签 ---------- */

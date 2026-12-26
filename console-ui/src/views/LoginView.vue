@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PulseMark from '@/components/PulseMark.vue'
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { login } from '@/api/auth'
@@ -35,7 +36,7 @@ async function submit(): Promise<void> {
     <section class="login-intro">
       <div>
         <div class="login-brand">
-          <span class="brand-mark" aria-hidden="true"></span>
+          <PulseMark />
           <div>
             <strong>BidPulse</strong>
             <small>实时竞价 · 投放控制台</small>

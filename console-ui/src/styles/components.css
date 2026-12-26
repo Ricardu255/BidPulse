@@ -1,11 +1,11 @@
 /* Shared components: cards, strips, tables, controls, states. */
 /* ---------- Panels ---------- */
 .panel {
-  margin: 0 0 24px;
+  margin: 0 0 18px;
   border: 1px solid var(--bp-line) !important;
-  border-radius: 8px !important;
+  border-radius: 13px !important;
   background: var(--bp-panel) !important;
-  box-shadow: none !important;
+  box-shadow: 0 2px 4px #162a5205 !important;
 }
 
 .panel .el-card__header {
@@ -15,7 +15,7 @@
   background: var(--bp-panel);
   color: var(--bp-ink);
   font-size: 15px;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .panel .el-card__body {
@@ -77,11 +77,11 @@
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0;
-  margin-bottom: 24px;
+  margin-bottom: 18px;
   overflow: hidden;
   border: 1px solid var(--bp-line);
-  border-radius: 8px;
-  background: var(--bp-panel-soft);
+  border-radius: 13px;
+  background: var(--bp-panel);
 }
 
 .metric-grid.six {
@@ -116,8 +116,8 @@
   display: block;
   margin-top: 6px;
   color: var(--bp-ink);
-  font-size: 26px;
-  font-weight: 400;
+  font-size: clamp(20px, 1.8vw, 28px);
+  font-weight: 650;
   letter-spacing: -0.02em;
   line-height: 1.15;
   font-variant-numeric: tabular-nums;
@@ -245,12 +245,12 @@
 }
 
 .el-button--primary {
-  --el-button-bg-color: var(--bp-ink);
-  --el-button-border-color: var(--bp-ink);
-  --el-button-hover-bg-color: #2b2d2f;
-  --el-button-hover-border-color: #2b2d2f;
-  --el-button-active-bg-color: #000;
-  --el-button-active-border-color: #000;
+  --el-button-bg-color: var(--bp-primary);
+  --el-button-border-color: var(--bp-primary);
+  --el-button-hover-bg-color: var(--el-color-primary-light-3);
+  --el-button-hover-border-color: var(--el-color-primary-light-3);
+  --el-button-active-bg-color: var(--bp-primary-deep);
+  --el-button-active-border-color: var(--bp-primary-deep);
 }
 
 .el-button.is-link {
@@ -530,30 +530,4 @@
   color: var(--bp-muted);
   font-size: 12px;
   line-height: 1.65;
-}
-
-.quick-start-inner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-}
-
-.quick-start-inner strong {
-  color: var(--bp-ink);
-  font-size: 14px;
-  font-weight: 500;
-}
-
-.quick-start-inner p {
-  margin: 6px 0 0;
-  color: var(--bp-muted);
-  font-size: 12px;
-}
-
-@media (max-width: 900px) {
-  .quick-start-inner {
-    flex-direction: column;
-    align-items: flex-start;
-  }
 }

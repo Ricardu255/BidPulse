@@ -1,11 +1,13 @@
 <script setup lang="ts">
+import PulseMark from '@/components/PulseMark.vue'
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import HelpDrawer from '@/components/HelpDrawer.vue'
 import NavMenu from '@/components/NavMenu.vue'
-import { auth, clearAuth, getRefreshToken, roleLabel } from '@/auth'
+import { IS_MOCK, auth, clearAuth, getRefreshToken, roleLabel } from '@/auth'
 import { logout as apiLogout } from '@/api/auth'
 
+const modeLabel = IS_MOCK ? '模拟数据' : '服务端数据'
 const route = useRoute()
 const router = useRouter()
 const title = computed(() => (route.meta.title as string | undefined) ?? 'BidPulse Console')
@@ -26,9 +28,9 @@ async function logout(): Promise<void> {
   <router-view v-if="isPublic" />
 
   <el-container v-else class="app-shell">
-    <el-aside width="228px" class="sidebar">
+    <el-aside width="208px" class="sidebar">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true"></span>
+        <PulseMark />
         <div>
           <strong>BidPulse</strong>
           <small>实时竞价控制台</small>
@@ -38,7 +40,7 @@ async function logout(): Promise<void> {
       <NavMenu :active="active" />
 
       <div class="sidebar-foot">
-        <span>{{ readOnly ? '只读模式' : '演示环境' }}</span>
+        <span>{{ readOnly ? '只读模式' : modeLabel }}</span>
         <p>监控 · 投放 · 预算 · 异步链路</p>
       </div>
     </el-aside>

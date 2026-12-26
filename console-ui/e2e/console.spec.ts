@@ -18,7 +18,7 @@ test.beforeEach(async ({ page }) => {
 
 test('overview renders KPI and health', async ({ page }) => {
   await page.goto('/#/overview')
-  await expect(page.locator('h1')).toHaveText('首页')
+  await expect(page.locator('h1')).toHaveText('竞价概览')
   await expect(page.getByText('今日请求')).toBeVisible()
   await expect(page.getByText('系统健康')).toBeVisible()
   await expect(page.getByText('最近竞价', { exact: true }).first()).toBeVisible()
