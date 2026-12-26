@@ -350,6 +350,7 @@ VIEWER 只读；OPERATOR 可执行控制台写操作；ADMIN 额外可写 `/admi
 
 ### 5. 计费事件 Outbox：先落库后投递 + 幂等 + 死信
 
+- 重放时，无法解析或缺少必要字段的落盘文件会在同目录追加 `.invalid` 后缀并记录错误。请保留原件，核对事件 ID、分区键和载荷后，将修复副本以未占用的 `bp-outbox-*.tmp.json` 文件名原子移入重放目录。临时读取失败或隔离失败时保留原文件重试。
 - 队列满且同步写库失败时，将事件临时写入 `var/outbox/topic-<Kafka 主题>`。每 5 秒尝试重放最多 100 条，数据库仍不可用时保留文件。可用 `BIDPULSE_OUTBOX_SPILL_DIR` 指向专用持久目录，不同环境请隔离。文件包含用户标识等原始事件数据，请限制目录访问权限并监控磁盘空间及 `bidpulse.outbox.spill.failures`。进程在内存缓冲刷出前退出、磁盘写入失败或目录丢失仍可能丢事件。
 - 应用先尝试将事件放入内存队列，后台批量写入 `bid_event_outbox`，由唯一键 `uk_outbox_event` 避免重复入表。中继默认每轮结束 500 毫秒后按 id 升序取下一批，仅删除 Kafka 确认成功的行。发送确认超时由 `bidpulse.outbox.send-timeout-ms` 控制。
 - 指标 `bidpulse.outbox.backlog` 持续增长时，核对事件写入速度、中继发送情况和 Kafka 可用性。

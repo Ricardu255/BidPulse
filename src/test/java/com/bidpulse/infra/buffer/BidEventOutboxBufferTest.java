@@ -11,6 +11,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashSet;
@@ -27,9 +28,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -193,6 +196,51 @@ class BidEventOutboxBufferTest {
         assertEquals("evt-good", captor.getValue().get(0)[0]);
         assertEquals(1.0, meterRegistry.counter(BidEventOutboxBuffer.SERIALIZE_FAILURES_METRIC).count());
         buffer.destroy();
+    }
+
+    @Test
+    @DisplayName("隔离损坏文件并保留原文，超过一轮上限仍能重放正常事件")
+    void quarantinesInvalidSpillsWithoutStarvingValidEvents(@TempDir Path dir) throws IOException {
+        props.getOutbox().setSpillDir(dir.toString());
+        var buffer = new BidEventOutboxBuffer(jdbc, mapper, meterRegistry, props);
+        for (int i = 0; i < 101; i++) {
+            Files.writeString(dir.resolve("bp-outbox-" + i + ".tmp.json"), "{");
+        }
+        buffer.retrySpilled();
+        try (var files = Files.list(dir)) {
+            assertEquals(100, files.filter(p -> p.toString().endsWith(".invalid")).count());
+        }
+        Path valid = dir.resolve("bp-outbox-valid.tmp.json");
+        Files.writeString(valid, mapper.writeValueAsString(
+                new BidEventOutboxBuffer.SpillRecord("evt-good", "1001", "{}")));
+        Files.writeString(dir.resolve("bp-outbox-empty.tmp.json"), "null");
+        Files.writeString(dir.resolve("bp-outbox-missing.tmp.json"), "{}");
+        Files.write(dir.resolve("bp-outbox-encoding.tmp.json"), new byte[] {(byte) 0xff});
+        buffer.retrySpilled();
+        buffer.retrySpilled();
+        verify(jdbc).update(anyString(), eq("evt-good"), eq("1001"), eq("{}"));
+        assertFalse(Files.exists(valid));
+        for (int i = 0; i < 101; i++) {
+            assertEquals("{", Files.readString(dir.resolve("bp-outbox-" + i + ".tmp.json.invalid")));
+        }
+        try (var files = Files.list(dir)) {
+            assertEquals(104, files.filter(p -> p.toString().endsWith(".invalid")).count());
+        }
+    }
+
+    @Test
+    @DisplayName("隔离目标已存在时不覆盖，读失败保留待重试")
+    void failedQuarantineAndReadKeepOriginals(@TempDir Path dir) throws IOException {
+        props.getOutbox().setSpillDir(dir.toString());
+        var buffer = new BidEventOutboxBuffer(jdbc, mapper, meterRegistry, props);
+        Path file = Files.writeString(dir.resolve("bp-outbox-x.tmp.json"), "{");
+        Path saved = Files.writeString(dir.resolve("bp-outbox-x.tmp.json.invalid"), "saved");
+        Path unreadable = Files.createDirectory(dir.resolve("bp-outbox-dir.tmp.json"));
+        buffer.retrySpilled();
+        assertEquals("{", Files.readString(file));
+        assertEquals("saved", Files.readString(saved));
+        assertTrue(Files.isDirectory(unreadable));
+        verifyNoInteractions(jdbc);
     }
 
     @Test

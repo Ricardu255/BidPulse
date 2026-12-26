@@ -10,8 +10,10 @@ import org.springframework.beans.factory.InitializingBean;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
 
 import java.io.IOException;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -200,11 +202,15 @@ public class BidEventOutboxBuffer implements InitializingBean, DisposableBean {
                 try {
                     record = objectMapper.readValue(
                             Files.readString(file, StandardCharsets.UTF_8), SpillRecord.class);
-                    if (record.eventId() == null || record.payload() == null || record.partKey() == null) {
-                        throw new IOException("落盘事件不完整");
-                    }
-                } catch (Exception e) {
+                } catch (JacksonException | CharacterCodingException e) {
+                    quarantine(file);
+                    continue;
+                } catch (IOException e) {
                     log.error("outbox 落盘文件读取失败 {}: {}", file.getFileName(), e.getMessage());
+                    continue;
+                }
+                if (record == null || record.eventId() == null || record.payload() == null || record.partKey() == null) {
+                    quarantine(file);
                     continue;
                 }
                 try {
@@ -221,6 +227,17 @@ public class BidEventOutboxBuffer implements InitializingBean, DisposableBean {
             }
         } catch (IOException e) {
             log.warn("outbox 扫描落盘目录失败: {}", e.getMessage());
+        }
+    }
+
+    /** 保留原文供人工修复，避免损坏文件反复占满每轮扫描名额。 */
+    private void quarantine(Path file) {
+        Path target = file.resolveSibling(file.getFileName() + ".invalid");
+        try {
+            Files.move(file, target);
+            log.error("outbox 落盘事件无法解析，已隔离至 {}，请人工核查", target.getFileName());
+        } catch (IOException e) {
+            log.error("outbox 隔离失败，保留原文件 {}: {}", file.getFileName(), e.getMessage());
         }
     }
 
