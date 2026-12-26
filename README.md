@@ -80,7 +80,7 @@ BidPulse 是一个 **RTB（Real-Time Bidding，实时竞价）广告投放引擎
 
 | 分类 | 选型 | 用途 |
 |---|---|---|
-| 语言 / 框架 | Java 17 · Spring Boot 4.2.0 | Web、配置、调度、事务 |
+| 语言 / 框架 | Java 17 · Spring Boot 4.2.1 | Web、配置、调度、事务 |
 | 数据库 | MySQL 8.0 | 广告、定向、竞价明细、计费事件、聚合表 |
 | 持久层 | MyBatis 4.1.0（mybatis-spring-boot-starter） | 手写 SQL，精确控制执行计划 |
 | 缓存 | Redis 7 + Lettuce（commons-pool2） | 预算余额、Lua 原子扣减、兜底广告 |
