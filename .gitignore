@@ -13,6 +13,7 @@
 # 前端依赖与构建产物
 console-ui/node_modules/
 console-ui/dist/
+console-ui/dist-pages/
 console-ui/screenshots/
 console-ui/.taste-skill/
 console-ui/test-results/

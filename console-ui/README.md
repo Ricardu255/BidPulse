@@ -123,3 +123,9 @@ E2E_BASE_URL=http://127.0.0.1:5173 E2E_USERNAME=admin E2E_PASSWORD='<密码>' np
 - 打开预算页不会播种预算或创建频次 key。
 - `bidpulse.console.allow-write=false` 时控制台写操作返回 403；它是登录/角色之外的额外开关，不影响 `/admin/**` 的管理员鉴权。
 - 真实账号密码只从 `BIDPULSE_*_PASSWORD` 环境变量注入；未配置时后端日志生成一次性随机密码。
+
+## 公开竞价回放
+
+执行 `npm run build:pages` 后，用静态服务器打开 `dist-pages/`。该入口只读取随包样本，不加载登录、管理、模拟接口或后台请求。发布时从已通过检查的 main 手动运行 `Publish auction replay`。
+
+样本来自本地隔离环境中 `BidService.bid(req, true)` 的决策轨迹。使用 test-fixtures.sql，将 900001 和 900003 的日预算也设为 100 元，对同一用户连续请求四次，保留第一次和第四次；随后停止测试 Redis 客户端连接再请求一次。去掉请求 ID 和时间戳，保留裁决结果及耗时。候选报价来自测试夹具，未尝试扣费的候选不一定出现在轨迹中。预热阶段没有独立计时，界面仅展示预热尝试。单次耗时不作为压测指标。

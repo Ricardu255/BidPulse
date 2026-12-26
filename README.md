@@ -1,5 +1,7 @@
 # BidPulse · 广告竞价投放
 
+[**在线体验 · 竞价回放 ↗**](https://ricardu255.github.io/BidPulse/)　无需登录，切换二价成交、频控顺延与 Redis 故障兜底三个实测场景。
+
 > 第一次阅读可以从[架构总览](#三架构总览)和[快速开始](#四快速开始)入手。
 >
 > **参与开发**：分支、测试矩阵、迁移与控制台写接口规则见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。

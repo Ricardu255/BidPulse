@@ -10,6 +10,7 @@
     "dev": "vite",
     "dev:mock": "vite --mode mock",
     "build": "vue-tsc --noEmit && vite build",
+    "build:pages": "vue-tsc --noEmit && vite build replay --config vite.config.ts --outDir ../dist-pages --emptyOutDir",
     "build:embedded": "vue-tsc --noEmit && vite build --outDir ../src/main/resources/static/console --emptyOutDir",
     "preview": "vite preview",
     "lint": "eslint .",
