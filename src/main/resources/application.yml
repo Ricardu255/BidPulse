@@ -202,6 +202,8 @@ bidpulse:
     flush-ms: 200
     # 中继轮询间隔（fixedDelay：上一轮发完才开始下一轮，天然不重叠）
     relay-interval-ms: 500
+    # 整批派发与确认共享预算；正在进行的同步 send 可能超出预算
+    relay-budget-ms: 5000
     # 单条事件发送确认超时；超时视为失败，行保留到下一轮重试
     send-timeout-ms: 3000
   kafka:

@@ -196,6 +196,9 @@ public class BidPulseProperties {
         /** 中继轮询间隔（ms）；fixedDelay 保证上一轮发完才开始下一轮，天然不重叠 */
         @Min(value = 50, message = "bidpulse.outbox.relay-interval-ms 不能小于 50")
         private long relayIntervalMs = 500;
+        /** 单轮 Kafka 派发与确认共用的时间预算，已进入的同步 send 无法中断。 */
+        @Min(value = 100, message = "bidpulse.outbox.relay-budget-ms 不能小于 100")
+        private long relayBudgetMs = 5000;
         /** 单条事件发送确认超时（ms）；超时视为失败，行保留到下一轮重试 */
         @Min(value = 100, message = "bidpulse.outbox.send-timeout-ms 不能小于 100")
         private long sendTimeoutMs = 3000;
