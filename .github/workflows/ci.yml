@@ -155,6 +155,9 @@ jobs:
         # -Pfull-tests：CI 有 services，跑全量（含 @Tag("integration")）。
         run: mvn -B -ntp verify -Pfull-tests
 
+      - name: Verify Outbox recovery across JVM restarts
+        run: python3 tools/smoke_outbox_restart.py
+
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
