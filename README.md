@@ -48,9 +48,9 @@ BidPulse 是一个 **RTB（Real-Time Bidding，实时竞价）广告投放引擎
 
 ### 控制台预览
 
-![BidPulse Console 首页](.github/assets/console-overview.png)
+![BidPulse Console 竞价概览（模拟数据）](.github/assets/console-overview.png)
 
-> 首页集中展示今日请求、兜底率、P95、消耗、健康/熔断、最近结果分布、近 30 分钟趋势和最近竞价。
+> 竞价概览使用模拟数据演示今日请求、兜底率、P95、消耗、健康/熔断、最近结果分布、近 30 分钟趋势和最近竞价。
 > 其余页面（登录、模拟竞价、广告管理、预算与频次、运行监控、数据查询、演示开关、审计日志）见 `console-ui/README.md`。
 
 ## 一、核心特性

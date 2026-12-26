@@ -1,6 +1,6 @@
 # BidPulse Console
 
-前后端分离的演示控制台：首页、模拟竞价、广告管理、预算与频次、运行监控、数据查询、演示开关。
+前后端分离的演示控制台：竞价概览、模拟竞价、广告管理、预算与频次、运行监控、数据查询、演示开关。
 
 - 前端：Vue 3 + TypeScript + Vite + Element Plus
 - 后端：Spring Boot `/console-api/v1`，代码在 `src/main/java/com/bidpulse/console`
@@ -72,7 +72,7 @@ bidpulse:
 | 路由 | 内容 |
 |---|---|
 | `#/login` | 登录：用户名/密码换双令牌（access 随请求携带，refresh 用于 401 自动轮转）；mock 模式自动进入 |
-| `#/overview` | 首页：KPI、健康/熔断、结果分布、趋势、最近竞价 |
+| `#/overview` | 竞价概览：KPI、健康/熔断、结果分布、趋势、最近竞价 |
 | `#/playground` | 模拟竞价：候选列表、二价结果、连打 4 次 |
 | `#/ads` | 广告管理：列表、详情/定向、新建/编辑、暂停恢复、调日预算 |
 | `#/budget` | 广告当日预算、Redis TTL、当前小时频次 |

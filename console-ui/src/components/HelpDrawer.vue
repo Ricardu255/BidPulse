@@ -8,12 +8,12 @@ const visible = defineModel<boolean>({ required: true })
     <el-drawer v-model="visible" title="BidPulse Console 使用说明" size="560px">
       <div class="help-body">
         <p class="help-lead">
-          这是一个 RTB 投放引擎的演示控制台。建议先看“首页”确认系统正常，再去“模拟竞价”发一次请求，
+          这是一个 RTB 投放引擎的演示控制台。建议先看“竞价概览”确认系统正常，再去“模拟竞价”发一次请求，
           最后用“预算与频次”和“运行监控”解释背后的机制。
         </p>
 
         <section class="help-section">
-          <h3>1. 首页：先看系统是否正常</h3>
+          <h3>1. 竞价概览：先看系统是否正常</h3>
           <p>今日请求、兜底率、P95、消耗、广告状态和 Kafka 积压。健康区里的“DB/Redis 熔断”表示依赖是否被短路；
             “最近结果分布”可以快速看出胜出、兜底、空广告的占比。</p>
         </section>
@@ -94,7 +94,7 @@ const visible = defineModel<boolean>({ required: true })
         <section class="help-section">
           <h3>推荐演示顺序</h3>
           <ol class="help-steps">
-            <li>首页 → 确认健康状态和今日请求</li>
+            <li>竞价概览 → 确认健康状态和今日请求</li>
             <li>模拟竞价 → 发起一次竞价，讲二价成交</li>
             <li>连打 4 次 → 预算与频次看频次上限</li>
             <li>运行监控 → 暂停消费、看积压、失败消息、对账</li>

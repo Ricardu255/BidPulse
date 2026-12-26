@@ -15,7 +15,6 @@ import { ApiError } from '@/api/client'
 import type { BidTrace, OverviewView, RecentBidView } from '@/api/types'
 import { errorText, money } from '@/format'
 import { usePolling } from '@/composables/usePolling'
-import { FALLBACK_AD_ID } from '@/constants'
 
 const router = useRouter()
 const overview = ref<OverviewView | null>(null)
@@ -42,7 +41,7 @@ function resultType(row: RecentBidView): 'success' | 'warning' | 'info' {
 }
 
 function shortId(value: string): string {
-  return value.length > 12 ? `${value.slice(0, 12)}…` : value
+  return value.length > 12 ? `${value.slice(0, 5)}…${value.slice(-6)}` : value
 }
 
 function notifyError(e: unknown): void {
@@ -134,13 +133,14 @@ onMounted(refresh)
 <template>
   <div class="page">
     <PageHeader
-      title="首页"
-      description="先看这里：系统是否健康、今天有没有在正常竞价。下面是近 30 分钟趋势和最近请求。"
+      title="竞价概览"
+      description="今日投放表现与实时服务状态"
     >
       <template #actions>
         <div class="actions">
           <el-button :loading="loading" @click="refresh">刷新</el-button>
           <el-switch v-model="auto" active-text="自动刷新（5s）" />
+          <el-button type="primary" @click="router.push('/playground')">模拟一次竞价</el-button>
         </div>
       </template>
     </PageHeader>
@@ -172,33 +172,11 @@ onMounted(refresh)
       />
     </div>
 
-    <el-card class="panel quick-start" shadow="never">
-      <div class="quick-start-inner">
-        <div>
-          <strong>第一次来？按这个顺序看</strong>
-          <p>先确认系统状态，再模拟一次竞价，最后看预算/频次和异步链路。</p>
-        </div>
-        <div class="actions">
-          <el-button type="primary" @click="router.push('/playground')">模拟一次竞价</el-button>
-          <el-button @click="router.push('/ads')">管理广告</el-button>
-          <el-button @click="router.push('/ops')">检查异步链路</el-button>
-        </div>
-      </div>
-    </el-card>
-
-    <el-row v-if="overview" :gutter="16">
-      <el-col :xs="24" :md="8">
-        <OverviewHealthCard :health="overview.health" />
-      </el-col>
-
-      <el-col :xs="24" :md="6">
-        <OverviewDistributionCard :recent="recent" />
-      </el-col>
-
-      <el-col :xs="24" :md="10">
-        <OverviewTrendChart :trend="overview.trend" />
-      </el-col>
-    </el-row>
+    <div v-if="overview" class="overview-charts">
+      <OverviewTrendChart :trend="overview.trend" />
+      <OverviewDistributionCard :recent="recent" />
+      <OverviewHealthCard :health="overview.health" />
+    </div>
 
     <el-card class="panel" shadow="never">
       <template #header>
@@ -208,13 +186,13 @@ onMounted(refresh)
         </div>
       </template>
       <el-table class="recent-table" :data="recent.slice(0, 5)" size="small">
-        <el-table-column prop="bidAt" label="时间" width="170" />
-        <el-table-column label="请求 ID" width="150">
+        <el-table-column prop="bidAt" label="时间" min-width="170" />
+        <el-table-column label="请求 ID" min-width="150">
           <template #default="{ row }">
-            <span class="mono">{{ shortId(row.requestId) }}</span>
+            <span class="mono" :title="row.requestId">{{ shortId(row.requestId) }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="adId" label="广告 ID" width="100" align="right" />
+        <el-table-column prop="adId" label="广告 ID" min-width="100" align="right" />
         <el-table-column label="胜出价" width="110" align="right">
           <template #default="{ row }">{{ money(row.winBid) }}</template>
         </el-table-column>
@@ -229,7 +207,7 @@ onMounted(refresh)
         <el-table-column label="耗时" width="100" align="right">
           <template #default="{ row }">{{ row.costMs }} ms</template>
         </el-table-column>
-        <el-table-column label="轨迹" width="80">
+        <el-table-column label="轨迹" min-width="80">
           <template #default="{ row }">
             <TraceCell :row="row" @open="openTrace" />
           </template>
@@ -238,7 +216,7 @@ onMounted(refresh)
       <div class="recent-mobile">
         <div v-for="row in recent.slice(0, 5)" :key="row.requestId" class="recent-mobile-row">
           <div class="recent-mobile-main">
-            <span class="mono">{{ shortId(row.requestId) }}</span>
+            <span class="mono" :title="row.requestId">{{ shortId(row.requestId) }}</span>
             <el-tag :type="resultType(row)" size="small">{{ resultLabel(row) }}</el-tag>
           </div>
           <div class="recent-mobile-meta">
@@ -250,9 +228,7 @@ onMounted(refresh)
         </div>
       </div>
       <p class="hint">
-        明细由本地队列异步落库，可能有约 200ms 延迟。结果中的“兜底”表示这次请求没有可投放广告
-        （无候选 / 预算耗尽 / 依赖故障 / 超时），系统返回保底广告（默认 ID {{ FALLBACK_AD_ID }}，可在 Redis fallback:ad 配置）；
-        它的出价是配置值，payPrice 为“—”表示不计费。
+        明细异步写入，约有 200 ms 延迟。兜底广告不计费，成交价显示为“—”。
       </p>
     </el-card>
 

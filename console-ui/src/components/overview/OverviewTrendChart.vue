@@ -52,7 +52,7 @@ const maxBids = computed(() => Math.max(1, ...buckets.value.map((point) => point
 
 function barHeight(bids: number): number {
   if (bids === 0) return 2
-  return Math.max(4, Math.round((bids / maxBids.value) * 110))
+  return Math.max(4, Math.round((bids / maxBids.value) * 142))
 }
 </script>
 
