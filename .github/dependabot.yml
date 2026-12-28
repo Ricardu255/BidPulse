@@ -52,6 +52,8 @@ updates:
           - "@vue/*"
           - "element-plus"
       frontend-tooling:
+        # 主版本升级单独提 PR，避免 TypeScript 的兼容性问题阻塞 Vite 补丁。
+        update-types: ["minor", "patch"]
         patterns:
           - "vite"
           - "@vitejs/*"
